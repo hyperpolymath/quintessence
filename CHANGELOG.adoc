@@ -10,6 +10,15 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 ==== Fixed
 
+* Trust level from the checks that ran (2026-12-07, hole H11, owner ruling of
+  the same day). Every run with no diagnostics printed
+  `VERIFIED  TrustLevel=4`, including a run that checked nothing. Each obligation now has
+  an evidence record of the checks that ran, and the run takes the lowest level
+  of its obligations. A run with no obligations has no level and fails with
+  `Q-505`. Solvers that disagree fail the run with `Q-503`. This version
+  reaches level 2 (`ADVISORY`) at most and writes no receipt. A failed run no
+  longer leaves an earlier run's warrant or receipt in the output directory.
+  Suite cases 17 to 21 check this, and the doctor reports level 2.
 * Example truthfulness (H10, 2026-11-19): `examples/quintessence/README.adoc` no
   longer prints output that no tool produced; it shows real CLI output.
   `examples/quintessence/mix/tasks/verify.ex` is marked as a design sketch
