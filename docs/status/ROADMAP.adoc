@@ -4,29 +4,99 @@
 :toc:
 :toclevels: 2
 
-== Current state (`2026-10-22` — Phase `active`, Maturity `alpha`)
+== Measured state on 2026-12-07
 
-* *Specification complete:* Full architectural specification across
-  link:../architecture/QUINTESSENCE.adoc[QUINTESSENCE.adoc], Layers A/B/C,
-  Evidence, link:QUINTESSENCE-ROADMAP.adoc[QUINTESSENCE-ROADMAP.adoc], and
-  link:../decisions/0004-three-layer-architecture.adoc[ADR-0004].
-* *`v0.1.0-alpha` vertical slice live:*
-  ** Native Zig 0.17 verifier CLI & C-ABI FFI (`src/core/`, `src/interface/ffi/`)
-     discharging 12 formal obligations (25,910 Alethe proof steps, 4,372
-     resolutions) across Z3 5.3.1 + CVC5 1.4.2 + native Alethe proof-DAG kernel.
-  ** Reproducible `-fstrip` NIF shared object verification via `dlopen`/`dlsym`
-     + SHA-256 JCS receipts (`Q-303`) + tropical `MaxPlus <= 1,000 us` checks (`Q-305`).
-  ** 6-kind ECHIDNA mutation engine scoring `100.00%` (`9/9` proof-relevant
-     mutants killed) and 15/15 live positive + negative end-to-end regression tests.
-  ** Elixir Mix package (`mix.exs`, `lib/`) ready for host BEAM applications.
+Commit: `4345260`. Phase: `active`. Maturity: `alpha` (from the deed).
 
-== Next engineering milestones
+Tools, measured:
 
-See link:../architecture/QUINTESSENCE-IMPLEMENTATION-PLAN.adoc[QUINTESSENCE-IMPLEMENTATION-PLAN.adoc]
-for full details:
+* Zig 0.17.1 and just 1.56.0. Both have a SHA-256 equal to `mise.lock`.
+* The solvers are upstream release binaries. Their SHA-256 was not compared with publisher digests.
+* Set A: Z3 4.8.12 with cvc5 1.1.2. This is the set of the plan's 2026-11-15 measurement.
+* Set B: Z3 4.13.0 with cvc5 1.3.4. These are the versions that the Guix pin resolves to (plan H8). Set B was measured on 2026-12-02 at commit `2f033e1`. `src/` and `tests/` are the same at both commits.
+* Set C: Z3 5.3.1 with cvc5 1.4.2. These are the versions that the 2026-10-22 entry names.
 
-. *M1 (Phase 1 completion):* Live `beam_lib` chunk audit + Bubblewrap deterministic double-expansion inside `mix compile`.
-. *M2 (Phase 2):* Compiled Idris2 QTT `qir/v1` validator + `alethe2dk` Dedukti translator (`rewrite_holes == 0`).
-. *M3 (Phase 3):* Direct `apalache-mc` execution + `occupancy-types` R2--R3 HWM algebra integration.
-. *M4 (Phase 4):* `ZigProve` LLVM/AIR WCET extractor + Rustler `ResourceArc<T>` linear ownership pass.
-. *M5 (Phases 5--6):* ECHIDNA gRPC batch `coqc` + `lean` farm for signed `TrustLevel 5` `COMPLETE` Receipts.
+Results, measured:
+
+* `just build` succeeds.
+* `zig build test`: 10 of 10 unit tests pass.
+* `bash tests/quintessence/run_suite.sh` (16 cases): 14 passed and 2 failed (cases 2 and 15) on each of sets A, B and C.
+* Case 2 (`verify examples/quintessence`, the full example) exits 4 on every set.
+* On every set the cause is Q-303: the committed NIF receipt hash does not match the hash of a fresh build (hole H3).
+* On set A there are also 2 Q-503 errors: cvc5 1.1.2 returns empty certificates for 2 of the 12 obligations.
+* On sets B and C, all 12 obligations are QED.
+* Case 15 (`--require-level-5`) exits 4 with Q-303, not with the expected Q-504, because the H3 error comes first.
+* Alethe steps and resolutions in case 2: set A 27,124 and 5,689. Set B 25,448 and 4,243. Set C 20,042 and 3,175.
+* In set C, 4,291 of the 20,042 steps are `:rule hole` steps. The local check counts them and accepts them (holes H1 and H11).
+* The mutation engine is local code that uses Z3 only. It does not call ECHIDNA (hole H5).
+* With Layer C off (`verify examples/quintessence --layer ab`, set C) it reports 9 caught, 3 excluded and 0 survived, of 12.
+* The full example run stops at Q-303 before the mutation stage.
+* Every run with no diagnostics prints `VERIFIED  TrustLevel=4`.
+* A run that checks nothing (`--layer x --no-mutation`) prints `Obligations=0  MutationScore=100.00%` and level 4 (hole H11).
+* In the evidence design, level 4 means a small-kernel prover with a certificate. No run meets that definition today.
+* Elixir: `mix compile` with Elixir 1.17.3 on Erlang/OTP 25 succeeds with 2 warnings.
+* Both warnings are in `lib/quintessence/core_runtime.ex`: `@behaviour Code.Tracer does not exist`, and `@impl true` on `trace/2` with no behaviour.
+* `mix compile` fails with `--warnings-as-errors`.
+* `mix quintessence.doctor` runs, reaches the native binary and exits 0.
+* Read from source: `examples/quintessence/mix/tasks/verify.ex` is a design sketch that does not run (plan H10).
+* Read from source: no CI workflow runs the engine (hole H9).
+
+== Claims of 2026-10-22 against the measurement
+
+[cols="1,2",options="header"]
+|===
+| Claim (2026-10-22) | Measured 2026-12-07
+| "Native Zig 0.17 verifier CLI & C-ABI FFI ... discharging 12 formal obligations"
+| 12 obligations exist. On set A, 10 are QED. On sets B and C, all 12 are QED. The full run exits 4 (Q-303) on every set.
+| "25,910 Alethe proof steps, 4,372 resolutions ... Z3 5.3.1 + CVC5 1.4.2"
+| With Z3 5.3.1 and cvc5 1.4.2: 20,042 steps and 3,175 resolutions. 4,291 of the steps are `hole` steps.
+| "native Alethe proof-DAG kernel"
+| The check is structural: proof shape, premise order, final empty clause. It does not validate rule applications. It accepts `hole` steps (H1).
+| "Reproducible -fstrip NIF shared object verification ... SHA-256 JCS receipts (Q-303)"
+| The committed receipt hash does not match a fresh build (H3). The receipt records C1 to C12 as proved without checking them (H2).
+| "tropical MaxPlus <= 1,000 us checks (Q-305)"
+| The bound is a pattern heuristic, not a worst-case execution time (README status block). Suite case 10 (Q-305) passes.
+| "6-kind ECHIDNA mutation engine scoring 100.00% (9/9 proof-relevant mutants killed)"
+| The engine does not call ECHIDNA (H5). The 9 caught are reproduced only with Layer C off.
+| "15/15 live positive + negative end-to-end regression tests"
+| The suite has 16 cases. 14 pass and 2 fail on all three solver sets.
+| "Elixir Mix package (mix.exs, lib/)" for host BEAM applications
+| It compiles with 2 warnings, and `mix quintessence.doctor` runs. `mix verify` was not run. No use by a host application was measured.
+| "Next engineering milestones M1 to M5"
+| These are not the next work. The plan orders the work as Q0 to Q6, holes first.
+|===
+
+== Not run
+
+* `mix verify`.
+* Idris2.
+* Apalache.
+* Coq.
+* Lean.
+* ECHIDNA.
+
+== Open holes
+
+The open soundness holes and false claims are H1 to H12 in the hole table of link:../plan/ULTRAPLAN.adoc[the plan].
+H11: the trust level comes from the absence of diagnostics, not from the checks that ran, so a run can print level 4 with no check behind it. On 2026-12-07 the owner ruled that the level is computed only from the checks that ran. The fix is in a pull request of its own.
+H12: this journal kept the claims of 2026-10-22 until this entry, and no gate yet keeps it true.
+
+== Order of work
+
+The plan decides the order. Holes come first (doctrine rule 1).
+Version 1.0 covers Layer A only: the owner's steer of 2026-11-18 and rulings of 2026-12-07, recorded in the plan.
+Layers B and C stay in this repository for a later version. Until then the engine is to refuse Layer B and C modules and NIF stubs.
+Stage Q0 Truth is next: close H2, H3, H4, H8, H9, H10, H11 and H12.
+The milestones M1 to M5 in link:../architecture/QUINTESSENCE-IMPLEMENTATION-PLAN.adoc[the implementation plan] and the work packages in link:QUINTESSENCE-ROADMAP.adoc[QUINTESSENCE-ROADMAP.adoc] are mapped into the plan's stages Q2 to Q5. They are not the next work.
+
+== How to refresh this journal
+
+Run these commands:
+
+* `just build`
+* `cd src/interface/ffi && zig build test`
+* `bash tests/quintessence/run_suite.sh`
+
+Record the tool versions and the commit with each entry.
+Refresh at the close of each plan stage.
+Date every entry.

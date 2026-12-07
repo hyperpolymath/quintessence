@@ -71,7 +71,9 @@ Limits of the evidence. Read them before you rely on a result:
 * No Agda, Rocq or Lean proof of the design exists in this repository.
   link:docs/status/PROOF-STATUS.adoc[The proof ledger] has no project row.
 
-The route from here to `1.0.0` is in link:docs/plan/ULTRAPLAN.adoc[the plan].
+Version `1.0.0` will cover Layer A only, by the owner's rulings of 2026-12-07.
+Layers B and C stay in this repository for a later version. The route from here
+to `1.0.0` is in link:docs/plan/ULTRAPLAN.adoc[the plan].
 ====
 
 == The pipeline
