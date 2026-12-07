@@ -4,7 +4,27 @@
 :toc:
 :toclevels: 2
 
-== Measured state on 2026-12-07
+== Measured state on 2026-12-07, after the H11 fix
+
+Commit: `8ace6fe` on branch `claude/festive-bell-9izp9x-h11`, on top of `main` at `b676f61`. Phase: `active`. Maturity: `alpha` (from the deed).
+
+The tools are the same as in the entry below: Zig 0.17.1 and solver sets A, B and C.
+
+Results, measured:
+
+* `just build` succeeds.
+* `zig build test`: 21 of 21 unit tests pass. 11 of them test the level function in `src/core/evidence.zig`. Four of those 11 run over all 256 sets of passed checks.
+* `bash tests/quintessence/run_suite.sh` (21 cases): 19 passed and 2 failed (cases 2 and 15) on each of sets A, B and C.
+* Case 2 exits 4 on every set. The cause is Q-303 (hole H3). On set A there are also 2 Q-503 errors: cvc5 1.1.2 returns empty certificates for 2 of the 12 obligations.
+* Case 15 exits 4 with Q-303, not with the expected Q-504, because the H3 error comes first.
+* In case 2, all 12 obligations are at level 2 on every set.
+* Their certificates hold 440 `hole` steps in 27,124 steps on set A, 4,779 in 25,448 on set B, and 4,291 in 20,042 on set C.
+* No run reaches a level above 2. A run at level 2 prints `ADVISORY`, not `VERIFIED`. It writes a warrant with status `unchecked`, and it writes no receipt.
+* `quintessence doctor` and `mix quintessence.doctor` report level 2 as the maximum (set B).
+* The falsifier cases 17 to 21 pass on every set. A run that checks nothing fails with Q-505. A forged `hole` certificate gives level 2. Removing the cvc5 check leaves the run with no level. A failed run leaves no warrant or receipt from an earlier run. Solvers that disagree fail the run with Q-503.
+* The code before the fix (`916e239`, the same tree as `b676f61`) fails cases 16, 17, 18, 20 and 21 and passes case 19 (set B).
+
+== Measured state on 2026-12-07, before the H11 fix
 
 Commit: `4345260`. Phase: `active`. Maturity: `alpha` (from the deed).
 
@@ -45,7 +65,7 @@ Results, measured:
 
 [cols="1,2",options="header"]
 |===
-| Claim (2026-10-22) | Measured 2026-12-07
+| Claim (2026-10-22) | Measured 2026-12-07, before the H11 fix
 | "Native Zig 0.17 verifier CLI & C-ABI FFI ... discharging 12 formal obligations"
 | 12 obligations exist. On set A, 10 are QED. On sets B and C, all 12 are QED. The full run exits 4 (Q-303) on every set.
 | "25,910 Alethe proof steps, 4,372 resolutions ... Z3 5.3.1 + CVC5 1.4.2"
@@ -78,7 +98,7 @@ Results, measured:
 == Open holes
 
 The open soundness holes and false claims are H1 to H12 in the hole table of link:../plan/ULTRAPLAN.adoc[the plan].
-H11: the trust level comes from the absence of diagnostics, not from the checks that ran, so a run can print level 4 with no check behind it. On 2026-12-07 the owner ruled that the level is computed only from the checks that ran. The fix is in a pull request of its own.
+H11: commit `8ace6fe` computes the level from the checks that ran, as the owner ruled on 2026-12-07. Its status words wait for the advisor review that the ruling requires before merge. The level cannot rise above 2 until a certificate checker (stage Q1) or the kernel checks (stage Q5) exist.
 H12: this journal kept the claims of 2026-10-22 until this entry, and no gate yet keeps it true.
 
 == Order of work
@@ -87,6 +107,7 @@ The plan decides the order. Holes come first (doctrine rule 1).
 Version 1.0 covers Layer A only: the owner's steer of 2026-11-18 and rulings of 2026-12-07, recorded in the plan.
 Layers B and C stay in this repository for a later version. Until then the engine is to refuse Layer B and C modules and NIF stubs.
 Stage Q0 Truth is next: close H2, H3, H4, H8, H9, H10, H11 and H12.
+The H11 fix is in review (commit `8ace6fe`).
 The milestones M1 to M5 in link:../architecture/QUINTESSENCE-IMPLEMENTATION-PLAN.adoc[the implementation plan] and the work packages in link:QUINTESSENCE-ROADMAP.adoc[QUINTESSENCE-ROADMAP.adoc] are mapped into the plan's stages Q2 to Q5. They are not the next work.
 
 == How to refresh this journal
