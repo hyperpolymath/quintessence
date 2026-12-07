@@ -81,7 +81,7 @@ pub fn main(init: std.process.Init) !u8 {
             var raw: std.ArrayList(u8) = .empty;
             try raw.appendSlice(alloc, "{\"schema\":\"quintessence.doctor/v1\",\"ready\":");
             try raw.appendSlice(alloc, if (ok) "true" else "false");
-            try raw.appendSlice(alloc, try std.fmt.allocPrint(alloc, ",\"max_local_trust_level\":{d},\"tools\":{{\"z3\":", .{core.max_local_trust_level}));
+            try raw.appendSlice(alloc, try std.fmt.allocPrint(alloc, ",\"max_local_trust_level\":{d},\"tools\":{{\"z3\":", .{core.evidence.max_reachable_level}));
             if (tc.z3_version) |v| try jcs.writeString(alloc, &raw, v) else try raw.appendSlice(alloc, "null");
             try raw.appendSlice(alloc, ",\"cvc5\":");
             if (tc.cvc5_version) |v| try jcs.writeString(alloc, &raw, v) else try raw.appendSlice(alloc, "null");
@@ -102,14 +102,16 @@ pub fn main(init: std.process.Init) !u8 {
                 \\  [REQUIRED] z3            : {s}
                 \\  [REQUIRED] cvc5 (Alethe) : {s}
                 \\  [REQUIRED] zig           : {s}
-                \\  [REQUIRED] alethe-kernel : built-in 0.1.0
+                \\  [REQUIRED] alethe-check  : built-in 0.1.0 (shape only; rule applications not checked)
                 \\  [UNUSED]   coqc          : {s}
                 \\  [UNUSED]   lean          : {s}
                 \\  [OPTIONAL] idris2        : {s}
                 \\  [OPTIONAL] apalache-mc   : {s}
                 \\------------------------------------------------------------
                 \\Status: {s} (maximum achievable local trust level: Level {d})
-                \\Level 5 needs kernel checks of the emitted `.v` and `.lean` files; this version does not run them.
+                \\The level comes from the checks that run. This version runs Z3 and cvc5 and checks
+                \\only the shape of the Alethe certificate. Levels 3 and 4 need a checked certificate;
+                \\level 5 needs kernel checks of the emitted `.v` and `.lean` files. This version runs neither.
                 \\
             ,
                 .{
@@ -121,7 +123,7 @@ pub fn main(init: std.process.Init) !u8 {
                     tc.idris2_version orelse "not installed (`qir/v1` serialized natively)",
                     tc.apalache_version orelse "not installed (`k = 12` BMC discharged via Z3+CVC5; `.tla` emitted)",
                     if (ok) "READY" else "INCOMPLETE (missing required tool)",
-                    core.max_local_trust_level,
+                    core.evidence.max_reachable_level,
                 },
             );
             try stdout.writeStreamingAll(io, msg);

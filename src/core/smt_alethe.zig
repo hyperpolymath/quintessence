@@ -46,6 +46,10 @@ pub const ObligationCheck = struct {
     counterexample: ?[]const u8 = null,
     smt_artifact: ?[]const u8 = null,
     alethe_artifact: ?[]const u8 = null,
+    /// Set by `z3_only_fast_mode`: cvc5 did not run, and `cvc5_status` and
+    /// `alethe` copy the Z3 answer. Such a check is never evidence for cvc5 or
+    /// a certificate (`engine.evidenceOf`).
+    fast_mode: bool = false,
 };
 
 pub const ToolchainProbe = struct {
@@ -283,6 +287,7 @@ pub fn dischargeObligation(
             .alethe = .{ .valid_qed = (z3_res.status == .unsat) },
             .counterexample = z3_res.model,
             .smt_artifact = smt_path,
+            .fast_mode = true,
         };
     }
 

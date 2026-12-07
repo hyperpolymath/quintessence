@@ -408,7 +408,7 @@ pub fn verifyLayerAModule(
                             .file = mod.file,
                             .line = fn_decl.line,
                             .col = fn_decl.col,
-                            .message = try std.fmt.allocPrint(alloc, "Alethe proof kernel check failed on `{s}`: {s}", .{ term_id, term_chk.alethe.error_reason orelse "solver mismatch" }),
+                            .message = try std.fmt.allocPrint(alloc, "cvc5 or the structural Alethe check failed on `{s}`: {s}", .{ term_id, term_chk.alethe.error_reason orelse "solver mismatch" }),
                         });
                     }
                 }
@@ -473,7 +473,7 @@ pub fn verifyLayerAModule(
                     .file = mod.file,
                     .line = fn_decl.line,
                     .col = fn_decl.col,
-                    .message = try std.fmt.allocPrint(alloc, "Alethe proof kernel check failed on `{s}`: {s}", .{ vc_id, vc_chk.alethe.error_reason orelse "solver mismatch" }),
+                    .message = try std.fmt.allocPrint(alloc, "cvc5 or the structural Alethe check failed on `{s}`: {s}", .{ vc_id, vc_chk.alethe.error_reason orelse "solver mismatch" }),
                 });
             }
         }

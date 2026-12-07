@@ -572,6 +572,11 @@ that raise them (Layer A for `Q-1xx`/`Q-2xx`, Layer C for `Q-3xx`, Layer B for
 | `Q-504` | `INCOMPLETE` | The gate requires `complete` and the receipt is
   `incomplete`, `unknown`, `unchecked`, or `unsupported`.
 
+| `Q-505` | `NO_EVIDENCE` | The run checked no obligation, or an obligation
+  has no passed check (no solver answered `unsat`), so the run has no trust
+  level. The level comes only from the checks that ran (hole H11, owner ruling
+  of 2026-12-07).
+
 | `Q-601` | `VACUOUS` | V1: the conjunction of preconditions is unsatisfiable.
 
 | `Q-602` | `TRIVIAL` | V2: the postcondition holds for an uninterpreted body.

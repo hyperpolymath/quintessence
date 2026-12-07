@@ -99,7 +99,7 @@ verification regression suite (`tests/quintessence/run_suite.sh`).
 | Phase 2 & Phase 4: Zig AIR / `ZigProve` IR extraction and Rustler `ResourceArc<T>` linear ownership audit.
 
 | Batch Level-5 promotion
-| Honest `trust_level: 4` local certification when `coqc` and `lean` are absent; emits `.v` and `.lean` files and returns `Q-504` (exit `4`) under `--require-level-5`.
+| The trust level comes only from the checks that ran (hole H11, owner ruling of 2026-12-07). No certificate or kernel check runs, so the level is 2 (`ADVISORY`) at most and no receipt is written. Emits `.v` and `.lean` files and returns `Q-504` (exit `4`) under `--require-level-5`.
 | Phase 5: ECHIDNA gRPC batch service running `coqc` + `lean` in isolated containers to sign Level-5 `COMPLETE` Receipts.
 |===
 
@@ -259,8 +259,9 @@ these invariants:
 
 === Milestone M5: ECHIDNA Batch Level-5 Service & Production Hardening (Phases 5--6)
 
-* *Goal:* Promote local `TrustLevel 4` Warrants into signed `TrustLevel 5`
-  `COMPLETE` Receipts checked independently by both Rocq (`coqc`) and Lean 4.
+* *Goal:* Promote local Warrants (level 2 today, hole H11) into signed
+  `TrustLevel 5` `COMPLETE` Receipts checked independently by both Rocq (`coqc`)
+  and Lean 4.
 * *Tasks:*
   . Implement the ECHIDNA gRPC client in `engine.zig` submitting `qir.v1.json`,
     `quintessence_obligations.v`, `QuintessenceObligations.lean`, and Alethe
