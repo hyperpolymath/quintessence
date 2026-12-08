@@ -42,7 +42,8 @@ small enough to read and large enough to exercise all three layers:
 
 | `lib/verisim/spec.ex`
 | The pure logical model: `digest_of/1`, `drift_of/2`, a total recursive
-  `depth/1` with `@measure`, and `@pre`/`@post` attributes.
+  `depth/1` with `@measure`, `popcount/1` (total for `n >= 0`, its `@pre`),
+  and `@pre`/`@post` attributes.
 
 | `lib/verisim/entity.ex`
 | The `GenServer` with `@cap`, `@secret`, `@declassify`, `@invariant`,
@@ -172,11 +173,25 @@ VERIFIED  TrustLevel=4  Obligations=4  MutationScore=100.00%  Exit=0
 
 Measured 2026-11-19 with Zig 0.17.1, Z3 4.8.12 and cvc5 1.1.2. This module
 verifies at Trust Level 4 (Level 5 needs kernel checks that this version does
-not run). Running the whole example (`quintessence verify examples/quintessence`)
-does *not* pass on that setup: it exits 4 with `Q-303` (the committed NIF
-receipt hash does not match a fresh build) and two `Q-503` Alethe failures on
-`Verisim.Spec`. These are known holes (H3 in `docs/plan/ULTRAPLAN.adoc`), not
-shown as a pass here.
+not run).
+
+Running the whole example (`quintessence verify examples/quintessence`) does
+*not* pass. Measured 2026-12-07 with Zig 0.17.1 and each of three solver pairs
+(Z3 4.8.12 with cvc5 1.1.2, Z3 4.13.0 with cvc5 1.3.4, Z3 5.3.1 with cvc5
+1.4.2), it exits 1 with three errors. They are known holes in
+`docs/plan/ULTRAPLAN.adoc`, not shown as a pass here:
+
+* `Q-207` on `Verisim.Spec.drift_of/2`. This version has no exact encoding of
+  `Enum.reduce/3`, so the function is refused, not approximated (hole H6).
+* `Q-501` on `Verisim.Spec.depth/1`. This refutation is false: `depth` is
+  correct, but the engine does not yet assume the `@post` of the recursive call
+  (hole H13; the call rule of WP-28 is to close it).
+* `Q-303`: the committed NIF receipt hash does not match a fresh build (hole H3).
+
+`popcount/1` carries `@pre spec(n >= 0)`. Without it the function does not
+terminate on a negative `n` (`band(n, n - 1)` never reaches 0), and the
+termination check fails, as it should. Its three obligations pass: the
+`QF_BV` lemma, the `@pre` at the recursive call, and the measure.
 
 == The failing variant that matters
 

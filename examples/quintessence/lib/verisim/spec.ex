@@ -62,7 +62,10 @@ defmodule Verisim.Spec do
     end
   end
 
-  # Private, but still total: the measure is the integer itself.
+  # Private. Total only for n >= 0, hence the @pre: for a negative n,
+  # band(n, n - 1) never reaches 0 (popcount(-1) does not return). The measure
+  # is the integer itself.
+  @pre spec(n >= 0)
   @measure spec(n)
   defp popcount(0), do: 0
   defp popcount(n), do: 1 + popcount(band(n, n - 1))

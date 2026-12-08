@@ -10,6 +10,45 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
 
 ==== Fixed
 
+* Layer A soundness (hole H6, step 1; owner ruling of 2026-12-07): Layer A
+  proved false contracts. At b676f61, with `--no-mutation`, 40 of the 45
+  `h6_*` files in `tests/quintessence/falsifiers/` gave `VERIFIED` with exit 0.
+  The other five failed, but not because a check found the claim false: three
+  from a solver error (an undeclared name), one because cvc5 stopped while Z3
+  proved the false `@post` (`Q-503`), and one from a misread of `x/2`. The
+  invented facts are removed. A construct is encoded only where the encoding
+  is exact; any other is refused with `Q-207`, which names it. The parser
+  records each inexact read, and Layer A refuses a function whose contracts or
+  clauses hold one. After a missing closer the parser goes on from the closer
+  that matches, it reads a module attribute where the attribute is used, and
+  Layer A refuses a module that holds module-level code the parser does not
+  read. The `@pre` is checked at each recursive call (`Q-501`), the measure is
+  substituted for every argument, `div` and `rem` truncate, and the
+  non-interference check varies every confidential parameter. The suite runs
+  the 45 falsifiers and 9 controls, correct functions that must still verify;
+  three controls gave false refutations at b676f61. The worked example now
+  fails honestly: `drift_of` is refused (`Enum.reduce/3`), `depth` gets a false
+  `Q-501` until the call rule of WP-28 (hole H13), and `popcount` carries the
+  `@pre spec(n >= 0)` it needs to terminate. Suite case 15 now runs on a module
+  that verifies, so it tests only the level gate. The causes, at b676f61:
+** invented facts: `f(...) >= 0` for the function's own results, `n >= 0`
+   without a `@pre`, and an `n > 0` clause guard that Elixir does not have;
+** approximated library calls: every `band/2` as `band(n, n - 1)`, every
+   `:crypto.hash/2` as SHA-256, `Enum.reduce/3` with an invented bound, `div`
+   and `rem` as the SMT-LIB `div` and `mod` (which do not truncate), and
+   `:binary.bin_to_list(x)` as `x`;
+** partial encodings: the first arm of a `case`, the last clause of a
+   function, one confidential parameter in the non-interference check, the
+   first argument in the measure at a recursive call, a parameter instead of
+   its rebinding, a string or an atom as an integer;
+** parser misreads: `!`, `&&`, `||`, `--`, `<<<`, a line that starts with `-`,
+   a call without parentheses, a binary literal, an integer of more than 64
+   bits, `x/2`, clauses split by a contract, and a missing closer: `(x; x + 1)`
+   read as `x`, `cond do ... end` read as `cond`, a `rescue` clause dropped;
+** module structure: the `end` of a nested module or of a block at module
+   level ended the module, and the functions after it were dropped without a
+   word; code that `use` adds was not read; and every use of an attribute read
+   the last value given to it.
 * Example truthfulness (H10, 2026-11-19): `examples/quintessence/README.adoc` no
   longer prints output that no tool produced; it shows real CLI output.
   `examples/quintessence/mix/tasks/verify.ex` is marked as a design sketch

@@ -45,17 +45,31 @@ three properties the standard BEAM toolchain does not:
 ====
 *Status: alpha prototype (`0.1.0`). Its output is not a proof certificate.*
 
-What runs today, checked on 2026-11-15 with Zig 0.17.1, Z3 4.8.12 and cvc5 1.1.2:
+What runs today, checked on 2026-12-07 with Zig 0.17.1 and three solver pairs
+(Z3 4.8.12 with cvc5 1.1.2, Z3 4.13.0 with cvc5 1.3.4, Z3 5.3.1 with cvc5 1.4.2):
 
-* The Zig engine and the CLI build. The 10 Zig unit tests pass.
-* The end-to-end suite (`tests/quintessence/run_suite.sh`, 16 cases) gives 14
-  passed and 2 failed with those solver versions. Cases 2 and 15 fail. Two cvc5
-  certificates come back empty, and the committed NIF receipt hash does not match
-  a fresh build. The suite was written for Z3 5.3.1 and cvc5 1.4.2. `mise.toml`
-  does not pin them, and no CI workflow runs the suite yet.
+* The Zig engine and the CLI build. The 13 Zig unit tests pass.
+* The end-to-end suite (`tests/quintessence/run_suite.sh`) passes with each
+  pair: 16 numbered cases and 54 falsifier files
+  (`tests/quintessence/falsifiers/`). Case 2 checks that the worked example
+  fails, and why: `drift_of` is refused, and `depth` gets a false `Q-501`
+  (hole H13). The committed NIF receipt hash does not match a fresh build
+  (`Q-303`, hole H3). The suite was written for Z3 5.3.1 and cvc5 1.4.2.
+  `mise.toml` does not pin them, and no CI workflow runs the suite yet.
 
 Limits of the evidence. Read them before you rely on a result:
 
+* Layer A encodes a small part of Elixir exactly and refuses the rest with
+  `Q-207` (hole H6, step 1). It does not check a call to another function yet,
+  and it does not assume the `@post` of a recursive call, so a correct recursive
+  function can get a false `Q-501` (hole H13). The call rule of WP-28 is to
+  close both.
+* The parser is hand-written. It refuses what it is known to misread: a ledger
+  of inexact reads, missing closers, and module-level code it does not read
+  (a nested module, a block at module level, and `use` of any module but
+  `Quintessence.Face`, `Quintessence.Nif` and `GenServer`). Those are the known
+  cases. They are not a proof that the parser reads Elixir as the compiler
+  does.
 * The Alethe check is structural (`src/core/smt_alethe.zig`). It checks proof
   shape, premise order and the final empty clause, and it counts rule names. It
   does not validate each rule application.
@@ -155,7 +169,7 @@ link:docs/decisions/0004-three-layer-architecture.adoc[ADR-0004].
 just build                                                       # build libquintessence.so + CLI
 ./src/interface/ffi/zig-out/bin/quintessence doctor              # check Z3, CVC5, Zig, Alethe kernel
 ./src/interface/ffi/zig-out/bin/quintessence verify examples/quintessence
-just test                                                        # 10 Zig unit tests + 16 E2E cases
+just test                                                        # 13 Zig unit tests + E2E suite and falsifiers
 just validate                                                    # RSR structure, deed, AI guide
 ----
 

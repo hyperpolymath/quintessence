@@ -61,7 +61,7 @@ verification regression suite (`tests/quintessence/run_suite.sh`).
 
 | Layer A verifier (VCs, `QF_BV` lemmas, TINI, V1/V2)
 | `src/core/layer_a.zig`
-| Discharges `VC-POST`, recursive `VC-TERM`, hardware bit-vector lemmas (`QF_BV` Kernighan `band(n, n - 1) < n`), 2-safety relational `TINI` non-interference (`Q-206`), V1 antecedent satisfiability (`Q-601`), and V2 postcondition non-triviality (`Q-602`).
+| Discharges `VC-POST`, recursive `VC-TERM`, the `@pre` at each recursive call (`Q-501`), hardware bit-vector lemmas (`QF_BV` Kernighan `band(n, n - 1) < n`, checked at 32 bits; the same fact for unbounded integers is assumed), 2-safety relational `TINI` non-interference (`Q-206`), V1 antecedent satisfiability (`Q-601`), and V2 postcondition non-triviality (`Q-602`). Encodes a construct only where the encoding is exact, and refuses the rest, including any text the parser did not read exactly and any module that holds module-level code the parser does not read, with `Q-207` (hole H6, step 1). A call to another function, and the `@post` of a recursive call, wait for the call rule of WP-28 (hole H13).
 
 | Layer B verifier (`K-CUT` typing + `k = 12` BMC + V4)
 | `src/core/layer_b.zig`

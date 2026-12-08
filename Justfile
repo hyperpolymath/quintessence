@@ -114,7 +114,7 @@ clean-all: clean
 # TEST & QUALITY
 # ═══════════════════════════════════════════════════════════════════════════════
 
-# Run native Zig unit + integration tests AND the 15-case live verification suite
+# Run native Zig unit + integration tests AND the live verification suite with its falsifiers
 test: build
     cd src/interface/ffi && zig build test
     bash tests/quintessence/run_suite.sh
