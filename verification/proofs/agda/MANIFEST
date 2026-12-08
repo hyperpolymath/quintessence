@@ -2,3 +2,4 @@
 # Format: <source-root>|<module-relative-to-source-root>|gated|quarantine|<note>
 # Ground-truthed 2026-07-17 with agda (agda --safe).
 verification/proofs/agda|Properties.agda|gated| compiles under `agda --safe`
+verification/proofs/agda|Quintessence/LayerA/CallRule.agda|gated| WP-28 skeleton: definitions, the theorem as a type, status open (docs/plan/WP-28-BRIEF.adoc); compiles under `agda --safe`

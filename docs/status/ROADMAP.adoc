@@ -4,6 +4,33 @@
 :toc:
 :toclevels: 2
 
+== Measured state on 2026-12-08
+
+Commit: `b78c0d3` on branch `claude/festive-bell-9izp9x-h6` (hyperpolymath/quintessence#14, step 1 of the fix for hole H6, in review). It merges `main` at `53247b6`. Phase: `active`. Maturity: `alpha` (from the deed).
+
+The tools are the same as in the entries below: Zig 0.17.1 and solver sets A, B and C.
+
+Results, measured:
+
+* `zig build test`: 24 of 24 unit tests pass.
+* `bash tests/quintessence/run_suite.sh` runs 21 numbered cases and 54 falsifier files (in `tests/quintessence/falsifiers/`). 45 files hold a false contract and 9 control files hold a true one. Result: 75 passed and 0 failed on each of sets A, B and C.
+* Case 2 now checks that the full example fails, and why. On every set the run exits 1 with three errors:
+** `Q-303`: the committed NIF receipt hash does not match a fresh build (hole H3).
+** `Q-207`: `Verisim.Spec.drift_of/2` is refused, because it has no exact encoding.
+** `Q-501`: the `@post` of `Verisim.Spec.depth/1` is refuted, because the result of the recursive call is not constrained (hole H13).
+* A failed run has no trust level.
+* The same 54 files on `main` at `53247b6`, set B, run with `--no-mutation`: 40 of the 45 false contracts exit 0 with `ADVISORY  TrustLevel=2`. By class: 3 of 3 invented facts, 6 of 6 library calls, 11 of 13 partial encodings, 20 of 21 parser misreads, and 0 of 2 calls between functions.
+* 3 of the 9 control files fail on `main` although their contracts are true: two with `Q-501` and one with `Q-203`.
+* On hyperpolymath/quintessence#14 all 45 false contracts fail as their file headers expect, and all 9 control files pass, on each set.
+* On `main` at `53247b6` with this journal's pull request applied, `just proof-check-agda` passes with Agda 2.6.3 and the Ubuntu standard library 1.7.3: 2 of 2 modules in the manifest. One of them is the new WP-28 skeleton, `verification/proofs/agda/Quintessence/LayerA/CallRule.agda`. It states the composition theorem as a type and does not prove it (status `open`).
+* CI on `main` at `53247b6`, measured 2026-12-08:
+** hyperpolymath/quintessence#12 (the H11 fix) merged on 2026-12-08 as `cb60433`. hyperpolymath/quintessence#13 merged on 2026-12-08 as `53247b6`.
+** The workflows that call `metadatastician/standards` create jobs again. The Lock Sync Gate passes again, and so does `governance / Actions lockfile verify`.
+** 50 checks succeed, 6 are skipped and 3 fail.
+** `estate-rules` fails. Its test `tests/workflows/governance_policy_test.sh` (lines 49 to 51) still expects `hyperpolymath/standards` in `governance.yml`, which hyperpolymath/quintessence#13 repointed to `metadatastician/standards`. The test comes from the estate template. This is a regression from #13.
+** `governance / Allowlist Preflight` fails. Eight reusable workflows of `metadatastician/standards` are not on the repository's GitHub Actions allowlist. That is a repository setting.
+** `Publish the lane badges` (the dogfood-gate workflow) fails. It cannot create the branch `governance-badges` (HTTP 422). The `Branch-Floor` ruleset applies to that branch: it restricts branch creation and requires signed commits, among other rules. Before #13 this workflow created no jobs, so the conflict did not show.
+
 == Measured state on 2026-12-07, after the H11 fix
 
 Commit: `8ace6fe` on branch `claude/festive-bell-9izp9x-h11`, on top of `main` at `b676f61`. Phase: `active`. Maturity: `alpha` (from the deed).
@@ -97,18 +124,40 @@ Results, measured:
 
 == Open holes
 
-The open soundness holes and false claims are H1 to H12 in the hole table of link:../plan/ULTRAPLAN.adoc[the plan].
-H11: commit `8ace6fe` computes the level from the checks that ran, as the owner ruled on 2026-12-07. Its status words wait for the advisor review that the ruling requires before merge. The level cannot rise above 2 until a certificate checker (stage Q1) or the kernel checks (stage Q5) exist.
-H12: this journal kept the claims of 2026-10-22 until this entry, and no gate yet keeps it true.
+The open soundness holes and false claims are H1 to H13 in the hole table of link:../plan/ULTRAPLAN.adoc[the plan].
+H6: step 1, hyperpolymath/quintessence#14, is in review. It deletes the facts that no one proved and refuses with `Q-207` each construct that has no exact encoding. Step 2 is the call rule of WP-28, built with the fact ledger.
+H11: the level is now computed from the checks that ran, as the owner ruled on 2026-12-07. hyperpolymath/quintessence#12 fixed it and merged on 2026-12-08 as `cb60433`. The level cannot rise above 2 until a certificate checker (stage Q1) or the kernel checks (stage Q5) exist.
+H12: this journal kept the claims of 2026-10-22 until the entries of 2026-12-07, and no gate yet keeps it true.
+H13: Layer A reports every solver answer other than `unsat` as a refutation, and before #14 it sent calls between functions to the solver unencoded. #14 refuses those calls with `Q-207`. The call rule of WP-28 closes the part about calls. The part about answers (a refutation only for `sat`) stays in stage Q0.
 
 == Order of work
 
 The plan decides the order. Holes come first (doctrine rule 1).
 Version 1.0 covers Layer A only: the owner's steer of 2026-11-18 and rulings of 2026-12-07, recorded in the plan.
 Layers B and C stay in this repository for a later version. Until then the engine is to refuse Layer B and C modules and NIF stubs.
-Stage Q0 Truth is next: close H2, H3, H4, H8, H9, H10, H11 and H12.
-The H11 fix is in review (commit `8ace6fe`).
+Stage Q0 Truth is in progress. It closes H2, H3, H4, H8, H9, H10 and H12, step 1 of H6, and the part of H13 about answers. H11 is fixed (hyperpolymath/quintessence#12, `cb60433`).
+Step 1 of H6 is in review (hyperpolymath/quintessence#14).
+The exit rule (`--allow-oracle`) and the refusal of Layer B and C modules and NIF stubs can start now that #12 has merged. Neither pull request is open yet.
 The milestones M1 to M5 in link:../architecture/QUINTESSENCE-IMPLEMENTATION-PLAN.adoc[the implementation plan] and the work packages in link:QUINTESSENCE-ROADMAP.adoc[QUINTESSENCE-ROADMAP.adoc] are mapped into the plan's stages Q2 to Q5. They are not the next work.
+
+== Rulings and findings later on 2026-12-07
+
+The details are recorded in link:../plan/ULTRAPLAN.adoc[the plan]: the rulings table, hole H13, and stages Q0 and Q6.
+
+* Owner rulings, made by selector on 2026-12-07:
+** A run whose best trust level is below 4 is to fail unless `--allow-oracle` is given. A follow-up pull request builds this after the H11 pull request, hyperpolymath/quintessence#12, merges. That same follow-up renames the JSON report key `obligations_proved` and moves the report schema from `quintessence.report/v1` to `quintessence.report/v2`.
+** The refusal of Layer B and C modules and NIF stubs is built after hyperpolymath/quintessence#12 merges.
+** WP-24 and WP-25 move after v1.0, with Layer B. A new work package, WP-28, a composition theorem for calls between Layer A functions, takes their place in stage Q6.
+** A separate proof session scopes WP-28 from link:../plan/WP-28-BRIEF.adoc[the brief].
+** The CI fix lands in a pull request of its own. hyperpolymath/quintessence#13 repoints the workflows that call `hyperpolymath/standards`, which moved to `metadatastician/standards`, and it updates `actions.lock`.
+** Hole H6 closes in two steps: fail closed, then the call rule. Step 1 deletes the invented facts, the invented `n >= 0` and the `n > 0` clause guard, and refuses with a diagnostic each function whose constructs have no exact encoding. Step 1 is hyperpolymath/quintessence#14. Step 2 is the call rule of WP-28: the callee's `@pre` is checked, its `@post` is assumed, and the measure decreases.
+** The H6 fix starts at once, from `main`, in a pull request of its own.
+** The fact ledger is built with the call rule. Each fact in an obligation records where it comes from: the `@pre` of the function under check, the `@post` of a callee at a call site, or a named domain lemma. The warrant lists the facts of each obligation. A domain lemma shows as ASSUMED until it is proved.
+* Found and measured: hole H13. Layer A reports any solver answer other than `unsat` as a refutation. Calls between user functions are not encoded. This was measured at commit `d479b6f` with Zig 0.17.1, Z3 4.13.0 and cvc5 1.3.4. The plan has the details.
+* CI on `main`, measured at `b676f61`:
+** The Lock Sync Gate has failed since commit `5637b3e`.
+** Six workflows that call `hyperpolymath/standards` have created no jobs since commit `87c0d87` (2026-11-12): dogfood-gate, governance, hypatia-scan, mirror, rust-ci and scorecard.
+** `main-estate-audit` also creates no jobs. It calls `hyperpolymath/cicd-suite`, which this session cannot see.
 
 == How to refresh this journal
 
@@ -117,6 +166,7 @@ Run these commands:
 * `just build`
 * `cd src/interface/ffi && zig build test`
 * `bash tests/quintessence/run_suite.sh`
+* `just proof-check-agda` (Agda needs a UTF-8 locale, for example `LC_ALL=C.UTF-8`)
 
 Record the tool versions and the commit with each entry.
 Refresh at the close of each plan stage.
