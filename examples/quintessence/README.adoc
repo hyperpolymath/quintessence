@@ -156,27 +156,38 @@ Quintessence Verification Suite v0.1.0
 ------------------------------------------------------------
   Module   Verisim.Entity (layer :b)  [examples/quintessence/lib/verisim/entity.ex]
 
-Discharged Obligations (Z3 + CVC5 + Native Alethe Proof Kernel):
-  [QED] Verisim.Entity_genserver_state_invariant  z3=unsat  cvc5=unsat  alethe=QED (344 steps, 76 res)
-  [QED] Verisim.Entity_bmc_mailbox_bound_k12  z3=unsat  cvc5=unsat  alethe=QED (8824 steps, 1848 res)
-  [QED] Verisim.Entity_bmc_no_unwarranted_claim_k12  z3=unsat  cvc5=unsat  alethe=QED (13936 steps, 3167 res)
-  [QED] Verisim.Entity_bmc_epoch_consistent_k12  z3=unsat  cvc5=unsat  alethe=QED (1828 steps, 218 res)
+Obligations (trust level from the checks that ran; certificate = structural Alethe check):
+  [L2] Verisim.Entity_genserver_state_invariant  z3=unsat  cvc5=unsat  certificate=shape-ok (344 steps, 76 res, 7 hole)
+  [L2] Verisim.Entity_bmc_mailbox_bound_k12  z3=unsat  cvc5=unsat  certificate=shape-ok (8824 steps, 1848 res, 194 hole)
+  [L2] Verisim.Entity_bmc_no_unwarranted_claim_k12  z3=unsat  cvc5=unsat  certificate=shape-ok (13936 steps, 3167 res, 201 hole)
+  [L2] Verisim.Entity_bmc_epoch_consistent_k12  z3=unsat  cvc5=unsat  certificate=shape-ok (1828 steps, 218 res, 36 hole)
 
 ECHIDNA 6-Kind Mutation Report:
   Caught 2/2 proof-relevant mutants (0 guard mutant(s) excluded) -> Score: 100.00% (gate >= 95.00%)
 ------------------------------------------------------------
-VERIFIED  TrustLevel=4  Obligations=4  MutationScore=100.00%  Exit=0
-  Warrant: /tmp/quintessence-verify-out/warrant.json
-  Receipt: /tmp/quintessence-verify-out/receipt.json
+ADVISORY  TrustLevel=2  Obligations=4  MutationScore=100.00%  Exit=0
+  Evidence: z3 unsat 4/4, cvc5 unsat 4/4, certificate shape-ok 4/4 (438 hole steps), rules checked 0/4, Coq 0/4, Lean 0/4
+  Warrant: /tmp/quintessence-verify-out/warrant.json (status unchecked)
+  Receipt: none (a receipt needs the batch Coq and Lean 4 kernel checks)
 ----
 
-Measured 2026-11-19 with Zig 0.17.1, Z3 4.8.12 and cvc5 1.1.2. This module
-verifies at Trust Level 4 (Level 5 needs kernel checks that this version does
-not run). Running the whole example (`quintessence verify examples/quintessence`)
-does *not* pass on that setup: it exits 4 with `Q-303` (the committed NIF
-receipt hash does not match a fresh build) and two `Q-503` Alethe failures on
-`Verisim.Spec`. These are known holes (H3 in `docs/plan/ULTRAPLAN.adoc`), not
-shown as a pass here.
+Measured 2026-12-07 with Zig 0.17.1, Z3 4.8.12 and cvc5 1.1.2. The run exits 0
+at trust level 2, which the report calls `ADVISORY`. Z3 and cvc5 both answered
+`unsat`. The Alethe certificates passed only the structural check, which does
+not check rule applications, and they hold 438 `hole` steps that no checker
+validated. The trust level comes only from the checks that ran (hole H11 in
+`docs/plan/ULTRAPLAN.adoc`). Level 4 is the first level at which the evidence
+design lets a result ship. It needs a checked certificate or a kernel check, and
+this version runs neither.
+
+`Verisim.Entity` is a Layer B module. Version 1.0 is to refuse Layer B and C
+modules (owner ruling of 2026-12-07); that refusal is not built yet.
+
+Running the whole example (`quintessence verify examples/quintessence`) does
+*not* pass on that setup: it exits 4 with `Q-303` (the committed NIF receipt
+hash does not match a fresh build) and two `Q-503` Alethe failures on
+`Verisim.Spec`. These are known holes (H3 in the plan), not shown as a pass
+here.
 
 == The failing variant that matters
 
@@ -216,10 +227,10 @@ Quintessence Verification Suite v0.1.0
 ------------------------------------------------------------
   Module   BadKCutCast (layer :b)  [bad_kcut_cast.ex]
 
-Discharged Obligations (Z3 + CVC5 + Native Alethe Proof Kernel):
-  [QED] BadKCutCast_bmc_mailbox_bound_k12  z3=unsat  cvc5=unsat  alethe=QED (8824 steps, 1848 res)
-  [QED] BadKCutCast_bmc_no_unwarranted_claim_k12  z3=unsat  cvc5=unsat  alethe=QED (13936 steps, 3167 res)
-  [QED] BadKCutCast_bmc_epoch_consistent_k12  z3=unsat  cvc5=unsat  alethe=QED (1828 steps, 218 res)
+Obligations (trust level from the checks that ran; certificate = structural Alethe check):
+  [L2] BadKCutCast_bmc_mailbox_bound_k12  z3=unsat  cvc5=unsat  certificate=shape-ok (8824 steps, 1848 res, 194 hole)
+  [L2] BadKCutCast_bmc_no_unwarranted_claim_k12  z3=unsat  cvc5=unsat  certificate=shape-ok (13936 steps, 3167 res, 201 hole)
+  [L2] BadKCutCast_bmc_epoch_consistent_k12  z3=unsat  cvc5=unsat  certificate=shape-ok (1828 steps, 218 res, 36 hole)
 
 Diagnostics:
   ERROR [Q-401] bad_kcut_cast.ex:5:4: K-CUT violation (`AsyncKnowledge.sender-cannot-know-receipt`): `client` claims `entity.committed` across asynchronous `cast` without a causal reply
@@ -275,8 +286,8 @@ Quintessence Verification Suite v0.1.0
 ------------------------------------------------------------
   Module   WeakSpec (layer :a)  [weak_spec.ex]
 
-Discharged Obligations (Z3 + CVC5 + Native Alethe Proof Kernel):
-  [QED] WeakSpec_increment_vc_post_0  z3=unsat  cvc5=unsat  alethe=QED (166 steps, 36 res)
+Obligations (trust level from the checks that ran; certificate = structural Alethe check):
+  [L2] WeakSpec_increment_vc_post_0  z3=unsat  cvc5=unsat  certificate=shape-ok (166 steps, 36 res, 4 hole)
 
 ECHIDNA 6-Kind Mutation Report:
   Caught 0/2 proof-relevant mutants (1 guard mutant(s) excluded) -> Score: 0.00% (gate >= 95.00%)
