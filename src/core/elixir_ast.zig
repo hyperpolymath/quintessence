@@ -71,7 +71,77 @@ pub const Token = struct {
     col: usize,
 };
 
+pub const Pos = struct {
+    line: usize,
+    col: usize,
+
+    fn le(a: Pos, b: Pos) bool {
+        return a.line < b.line or (a.line == b.line and a.col <= b.col);
+    }
+};
+
+fn posOf(t: Token) Pos {
+    return .{ .line = t.line, .col = t.col };
+}
+
+/// A place where the lexer or the parser did not read the source exactly: a
+/// character it does not know, an operator it splits, a construct it skips
+/// or reshapes. Layer A refuses a function whose contracts or clauses hold
+/// one, instead of proving something about text it did not read (H6).
+pub const Lossy = struct {
+    pos: Pos,
+    what: []const u8,
+};
+
+const Region = struct { from: Pos, to: Pos };
+
+fn firstLossyIn(events: []const Lossy, regions: []const Region) ?Lossy {
+    for (events) |ev| {
+        for (regions) |r| {
+            if (Pos.le(r.from, ev.pos) and Pos.le(ev.pos, r.to)) return ev;
+        }
+    }
+    return null;
+}
+
+/// A region from `from` to the end of the line of `last`.
+fn regionTo(from: Pos, last: Token) Region {
+    return .{ .from = from, .to = .{ .line = last.line, .col = std.math.maxInt(usize) } };
+}
+
+fn isOperatorTok(k: TokKind) bool {
+    return switch (k) {
+        .plus, .minus, .star, .slash, .lt, .le, .gt, .ge, .eq, .eqeq, .neq, .pipe_bar, .pipe_op, .dot, .arrow => true,
+        else => false,
+    };
+}
+
+/// A token after which an expression goes on to the next line.
+fn continuesAfter(k: TokKind) bool {
+    return isOperatorTok(k) or switch (k) {
+        .comma, .colon, .kw_when, .kw_and, .kw_or, .kw_not => true,
+        else => false,
+    };
+}
+
+/// A token that, first on its line, goes on with the expression above it.
+/// Not `+` or `-`: Elixir reads `- 1` there as a new expression.
+fn continuesBefore(k: TokKind) bool {
+    return switch (k) {
+        .pipe_op, .pipe_bar, .dot, .kw_when, .kw_and, .kw_or, .star, .slash, .lt, .le, .gt, .ge, .eqeq, .neq => true,
+        else => false,
+    };
+}
+
 pub fn tokenize(alloc: std.mem.Allocator, src: []const u8) ![]Token {
+    var lossy: std.ArrayList(Lossy) = .empty;
+    var semis: std.ArrayList(Pos) = .empty;
+    return tokenizeLossy(alloc, src, &lossy, &semis);
+}
+
+/// `tokenize`, also recording what it does not read exactly in `lossy` and
+/// where the source has `;` in `semis`. The tokens are the same.
+pub fn tokenizeLossy(alloc: std.mem.Allocator, src: []const u8, lossy: *std.ArrayList(Lossy), semis: *std.ArrayList(Pos)) ![]Token {
     var list: std.ArrayList(Token) = .empty;
     var i: usize = 0;
     var line: usize = 1;
@@ -86,6 +156,7 @@ pub fn tokenize(alloc: std.mem.Allocator, src: []const u8) ![]Token {
             continue;
         }
         if (c == ' ' or c == '\t' or c == '\r' or c == ';') {
+            if (c == ';') try semis.append(alloc, .{ .line = line, .col = col });
             i += 1;
             col += 1;
             continue;
@@ -329,9 +400,32 @@ pub fn tokenize(alloc: std.mem.Allocator, src: []const u8) ![]Token {
         };
         if (single) |sk| {
             try list.append(alloc, .{ .kind = sk, .lexeme = src[i .. i + 1], .line = line, .col = col });
+        } else {
+            // Dropped: `!` in `!(x > 0)`, `&` in `&&`, `^`, `~`, `\`, `?`, ...
+            // Dropping them changed the meaning (falsifiers f36 to f38).
+            const what = if (c >= 0x21 and c < 0x7f)
+                try std.fmt.allocPrint(alloc, "the character `{c}`", .{c})
+            else
+                try std.fmt.allocPrint(alloc, "the byte 0x{x:0>2}", .{c});
+            try lossy.append(alloc, .{ .pos = .{ .line = line, .col = col }, .what = what });
         }
         i += 1;
         col += 1;
+    }
+
+    // Two operator tokens with nothing between them are an operator this
+    // lexer does not know, split in two: `--` became `-` and `-`, so list
+    // subtraction read as arithmetic (falsifier f42). Also `<>`, `++`, `..`,
+    // `<-`, `===`, `=>`, `||`. The shifts `<<<` and `>>>` became a binary
+    // bracket and a comparison, so `x <<< 1` was read as `x`.
+    var k: usize = 1;
+    while (k < list.items.len) : (k += 1) {
+        const a = list.items[k - 1];
+        const b = list.items[k];
+        const shift = (a.kind == .bin_open and b.kind == .lt) or (a.kind == .bin_close and b.kind == .gt);
+        if ((shift or (isOperatorTok(a.kind) and isOperatorTok(b.kind))) and a.line == b.line and b.col == a.col + a.lexeme.len) {
+            try lossy.append(alloc, .{ .pos = posOf(a), .what = try std.fmt.allocPrint(alloc, "the operator `{s}{s}`", .{ a.lexeme, b.lexeme }) });
+        }
     }
 
     try list.append(alloc, .{ .kind = .eof, .lexeme = "", .line = line, .col = col });
@@ -428,6 +522,9 @@ pub const FuncDecl = struct {
     clauses: []FuncClause,
     line: usize,
     col: usize,
+    /// The first place in this function's contracts or clauses that the
+    /// parser did not read exactly. Layer A refuses the function.
+    lossy: ?Lossy = null,
 };
 
 pub const ModuleAst = struct {
@@ -451,6 +548,9 @@ pub const ModuleAst = struct {
     nifs: []NifDecl,
     funcs: []FuncDecl,
     mailbox_capacity: ?u64,
+    /// A module-wide declaration the parser did not read exactly, such as a
+    /// `@secret` that is not a keyword list. Layer A refuses every function.
+    lossy: ?Lossy = null,
 };
 
 pub fn parseCleanInt(raw: []const u8) i64 {
@@ -465,10 +565,249 @@ pub fn parseCleanInt(raw: []const u8) i64 {
     return std.fmt.parseInt(i64, clean[0..n], 0) catch 0;
 }
 
+/// The value of an integer literal, or null when it does not fit in an `i64`.
+/// `parseCleanInt` reads such a literal as 0 (falsifier f35).
+pub fn parseIntExact(raw: []const u8) ?i64 {
+    var clean: [64]u8 = undefined;
+    var n: usize = 0;
+    for (raw) |c| {
+        if (c == '_') continue;
+        if (n == clean.len) return null;
+        clean[n] = c;
+        n += 1;
+    }
+    return std.fmt.parseInt(i64, clean[0..n], 0) catch null;
+}
+
+/// The size in bytes of `<<>>`, `<<0::N>>` with N a multiple of 8, or
+/// `<<0, 0, ...>>`, given the tokens between `<<` and `>>`; null for any other
+/// binary literal.
+fn binZerosExact(content: []const Token) ?usize {
+    if (content.len == 0) return 0;
+    if (content.len == 3 and content[0].kind == .int_lit and content[1].kind == .colon and
+        std.mem.eql(u8, content[1].lexeme, "::") and content[2].kind == .int_lit)
+    {
+        const v = parseIntExact(content[0].lexeme) orelse return null;
+        const bits = parseIntExact(content[2].lexeme) orelse return null;
+        if (v != 0 or bits <= 0 or @rem(bits, 8) != 0) return null;
+        return @intCast(@divExact(bits, 8));
+    }
+    if (content.len % 2 == 0) return null;
+    var count: usize = 0;
+    for (content, 0..) |tok, k| {
+        if (k % 2 == 0) {
+            if (tok.kind != .int_lit) return null;
+            const v = parseIntExact(tok.lexeme) orelse return null;
+            if (v != 0) return null;
+            count += 1;
+        } else if (tok.kind != .comma) return null;
+    }
+    return count;
+}
+
+/// The size the parser has always given a binary literal, kept for the layers
+/// that read it: the bits after `::`, divided by 8, or else the number of
+/// integers. It ignores the contents (falsifier f34).
+fn legacyBinBytes(content: []const Token) usize {
+    var bits: usize = 0;
+    var byte_count: usize = 0;
+    var k: usize = 0;
+    while (k < content.len) : (k += 1) {
+        const tok = content[k];
+        if (tok.kind == .colon and k + 1 < content.len and content[k + 1].kind == .int_lit) {
+            bits = @intCast(parseCleanInt(content[k + 1].lexeme));
+            k += 1;
+        } else if (tok.kind == .int_lit) {
+            byte_count += 1;
+        }
+    }
+    return if (bits > 0) bits / 8 else byte_count;
+}
+
 const Parser = struct {
     alloc: std.mem.Allocator,
     toks: []const Token,
     pos: usize = 0,
+    /// Every place this parse did not read exactly (see `Lossy`).
+    lossy: std.ArrayList(Lossy) = .empty,
+    /// Where the source has `;`, which the lexer otherwise skips.
+    semis: []const Pos = &.{},
+    /// The integer attributes of the module being read, with the values they
+    /// hold at the current token. `@k` reads the value given above its use.
+    consts: ?*const std.StringHashMapUnmanaged(i64) = null,
+    /// Set when skipping a part-read expression passed a definition: the
+    /// parser may have lost its place in the module.
+    lost: ?Lossy = null,
+
+    fn note(self: *Parser, tok: Token, comptime fmt: []const u8, args: anytype) !void {
+        try self.lossy.append(self.alloc, .{ .pos = posOf(tok), .what = try std.fmt.allocPrint(self.alloc, fmt, args) });
+    }
+
+    /// Two expressions on one line with no `;` between them are one
+    /// expression this parser split: `abs x` is the call `abs(x)`, but it was
+    /// read as `abs` and then `x` (falsifier f41).
+    fn checkJuxtaposed(self: *Parser) !void {
+        if (self.pos == 0) return;
+        const prev = self.toks[self.pos - 1];
+        const next = self.peek();
+        if (next.kind == .eof or next.line != prev.line) return;
+        for (self.semis) |s| {
+            if (s.line == prev.line and s.col > prev.col and s.col < next.col) return;
+        }
+        try self.note(next, "a second expression on the same line as the one before (a call without parentheses?)", .{});
+    }
+
+    /// Consume a token of kind `kind`, or note that the source does not have
+    /// it where this parser expects it. A missing closer used to be skipped
+    /// in silence, and everything after it was read out of place: `(x; x + 1)`
+    /// was read as `x`.
+    fn expect(self: *Parser, kind: TokKind, name: []const u8) !void {
+        if (self.match(kind)) return;
+        const t = self.peek();
+        try self.note(t, "`{s}` where {s} should be", .{ t.lexeme, name });
+    }
+
+    /// The keyword of a keyword-list block, `do:` or `else:`, which the lexer
+    /// reads as an atom and a colon. It consumes what it always did (any atom,
+    /// then a colon), so Layers B and C parse as before.
+    fn expectKeyword(self: *Parser, comptime word: []const u8) !void {
+        const t = self.peek();
+        if (!(t.kind == .atom and std.mem.eql(u8, t.lexeme, word) and self.peekAt(1).kind == .colon)) {
+            try self.note(t, "`{s}` where `{s}:` should be", .{ t.lexeme, word });
+        }
+        _ = self.match(.atom);
+        _ = self.match(.colon);
+    }
+
+    /// After an element of a list, a tuple, a map or an argument list: a `,`,
+    /// or the closer. Two elements with nothing between them were read as two,
+    /// where Elixir reads `f(x y)` as `f(x(y))`.
+    fn expectSeparator(self: *Parser, closer: TokKind, closer_name: []const u8) !void {
+        if (self.match(.comma)) return;
+        if (self.peek().kind == closer or self.peek().kind == .eof) return;
+        const t = self.peek();
+        try self.note(t, "`{s}` where `,` or {s} should be", .{ t.lexeme, closer_name });
+    }
+
+    /// The index just after the closer of the bracket or block opened at
+    /// `open` (`(`, `[`, `{`, `%{`, `do`, `fn`), counting every bracket and
+    /// block in between, or of the end of input if there is none.
+    fn closeAfter(self: *const Parser, open: usize) usize {
+        var depth: usize = 0;
+        var i = open;
+        while (i < self.toks.len and self.toks[i].kind != .eof) : (i += 1) {
+            switch (self.toks[i].kind) {
+                .lparen, .lbracket, .lbrace, .map_open, .kw_do, .kw_fn => depth += 1,
+                .rparen, .rbracket, .rbrace, .kw_end => {
+                    depth -|= 1;
+                    if (depth == 0) return i + 1;
+                },
+                else => {},
+            }
+        }
+        return @min(i, self.toks.len - 1);
+    }
+
+    /// The closer of the bracket or block opened at `open`: consumed when it
+    /// is next. Otherwise noted, and the parse goes on after the closer that
+    /// matches, so that what the bracket holds is not read as what follows
+    /// it: in `(x;` and `x + 1)` on the next line, `x + 1)` was read as
+    /// module-level code.
+    fn close(self: *Parser, open: usize, kind: TokKind, name: []const u8) !void {
+        if (self.match(kind)) return;
+        const t = self.peek();
+        try self.note(t, "`{s}` where {s} should be", .{ t.lexeme, name });
+        const after = self.closeAfter(open);
+        if (after > self.pos) self.pos = after;
+    }
+
+    /// The `do` of a block: its index, or null when it is missing (noted, and
+    /// the module marked: where the block ends is then not known).
+    fn openDo(self: *Parser) !?usize {
+        const at = self.pos;
+        if (self.match(.kw_do)) return at;
+        const t = self.peek();
+        try self.note(t, "`{s}` where `do` should be", .{t.lexeme});
+        if (self.lost == null) self.lost = .{ .pos = posOf(t), .what = "a block with no `do`" };
+        return null;
+    }
+
+    /// The `end` of a block opened by `openDo`.
+    fn closeDo(self: *Parser, do_at: ?usize) !void {
+        if (do_at) |at| return self.close(at, .kw_end, "`end`");
+        try self.expect(.kw_end, "`end`");
+    }
+
+    /// A `;` between `a` and `b`, which ends the expression `a` is in.
+    fn semiBetween(self: *const Parser, a: Token, b: Token) bool {
+        for (self.semis) |s| {
+            if (s.line == a.line and s.col > a.col and (b.line > a.line or s.col < b.col)) return true;
+        }
+        return false;
+    }
+
+    /// The index of the `end` that closes the block opened just before
+    /// `from`, counting the `do ... end` and `fn ... end` blocks in between,
+    /// or of the end of input if there is none.
+    fn matchingEnd(self: *const Parser, from: usize) usize {
+        var depth: usize = 1;
+        var i = from;
+        while (i < self.toks.len and self.toks[i].kind != .eof) : (i += 1) {
+            switch (self.toks[i].kind) {
+                .kw_do, .kw_fn => depth += 1,
+                .kw_end => {
+                    depth -= 1;
+                    if (depth == 0) return i;
+                },
+                else => {},
+            }
+        }
+        return @min(i, self.toks.len - 1);
+    }
+
+    /// Skip the rest of an expression read in part, whose clause or attribute
+    /// is refused already, so that what follows it is read in place: up to
+    /// the first token outside any bracket or block that starts a new line
+    /// after a token that does not continue the expression. A definition
+    /// passed on the way is recorded in `lost`.
+    fn skipRest(self: *Parser) void {
+        var depth: usize = 0;
+        while (self.peek().kind != .eof) {
+            const t = self.peek();
+            const prev = self.toks[self.pos -| 1];
+            const new_line = t.line != prev.line;
+            if (depth == 0) {
+                if (t.kind == .kw_end or self.semiBetween(prev, t)) break;
+                if (new_line and !continuesAfter(prev.kind) and !continuesBefore(t.kind)) break;
+            }
+            const def_start = t.kind == .kw_def or t.kind == .kw_defp or t.kind == .kw_defmodule or (new_line and t.kind == .at);
+            if (def_start and self.lost == null) {
+                self.lost = .{ .pos = posOf(t), .what = "a definition inside an expression the parser read in part" };
+            }
+            switch (t.kind) {
+                .lparen, .lbracket, .lbrace, .map_open, .kw_do, .kw_fn => depth += 1,
+                .rparen, .rbracket, .rbrace, .kw_end => depth -|= 1,
+                else => {},
+            }
+            _ = self.advance();
+        }
+    }
+
+    /// After an attribute value read from `from`: text left on its line, or a
+    /// note made while reading it (`notes_before` is the ledger length before
+    /// it), means the value was read in part. Returns the first such note,
+    /// after skipping the rest of the value.
+    fn finishAttr(self: *Parser, from: Pos, notes_before: usize) !?Lossy {
+        const next = self.peek();
+        const last = self.toks[self.pos -| 1];
+        if (next.kind != .eof and next.kind != .kw_end and next.line == last.line and !self.semiBetween(last, next)) {
+            try self.note(next, "`{s}` after an attribute value, on the same line", .{next.lexeme});
+        }
+        const found = firstLossyIn(self.lossy.items, &.{regionTo(from, last)}) orelse
+            (if (self.lossy.items.len > notes_before) self.lossy.items[notes_before] else null);
+        if (found != null) self.skipRest();
+        return found;
+    }
 
     fn peek(self: *const Parser) Token {
         return self.toks[@min(self.pos, self.toks.len - 1)];
@@ -531,10 +870,13 @@ const Parser = struct {
         {
             // Stop before next top-level arm `pat ->` inside case/fn after parsing arm body
             if (exprs.items.len > 0 and stop1 == .kw_end and self.isNextCaseArm()) break;
+            if (exprs.items.len > 0) try self.checkJuxtaposed();
 
             const lhs = try self.parseExpr();
             if (self.match(.eq)) {
                 const rhs = try self.parseExpr();
+                const nk = self.peek().kind;
+                if (nk != stop1 and nk != stop2 and nk != stop3) try self.checkJuxtaposed();
                 const rest = try self.parseSeq(stop1, stop2, stop3);
                 const var_name = switch (lhs.*) {
                     .var_ref => |v| v,
@@ -615,7 +957,8 @@ const Parser = struct {
 
     fn parsePipe(self: *Parser) anyerror!*const Expr {
         var left = try self.parseAdd();
-        while (self.match(.pipe_op)) {
+        while (self.peek().kind == .pipe_op) {
+            const op_tok = self.advance();
             const rhs = try self.parseAdd();
             switch (rhs.*) {
                 .call => |c| {
@@ -632,7 +975,10 @@ const Parser = struct {
                         },
                     });
                 },
-                else => left = rhs,
+                else => {
+                    try self.note(op_tok, "`|>` into an expression that is not a call", .{});
+                    left = rhs;
+                },
             }
         }
         return left;
@@ -641,6 +987,12 @@ const Parser = struct {
     fn parseAdd(self: *Parser) anyerror!*const Expr {
         var left = try self.parseMul();
         while (self.peek().kind == .plus or self.peek().kind == .minus) {
+            // Elixir reads `x` and then, on the next line, `- 1` as two
+            // expressions; this parser reads `x - 1` (falsifier f40).
+            const op_tok = self.peek();
+            if (self.pos > 0 and op_tok.line > self.toks[self.pos - 1].line) {
+                try self.note(op_tok, "a line that starts with `{s}` (Elixir reads it as a new expression)", .{op_tok.lexeme});
+            }
             const op = self.advance().lexeme;
             const right = try self.parseMul();
             left = try self.box(.{ .bin_op = .{ .op = op, .lhs = left, .rhs = right } });
@@ -670,7 +1022,9 @@ const Parser = struct {
         return self.parsePostfix();
     }
 
+    /// After the `(` of an argument list.
     fn parseArgList(self: *Parser) anyerror![]*const Expr {
+        const open = self.pos - 1;
         var args: std.ArrayList(*const Expr) = .empty;
         while (self.peek().kind != .rparen and self.peek().kind != .eof) {
             if (self.peek().kind == .atom and self.peekAt(1).kind == .colon) {
@@ -681,9 +1035,9 @@ const Parser = struct {
             } else {
                 try args.append(self.alloc, try self.parseExpr());
             }
-            _ = self.match(.comma);
+            try self.expectSeparator(.rparen, "`)`");
         }
-        _ = self.match(.rparen);
+        try self.close(open, .rparen, "`)`");
         return args.toOwnedSlice(self.alloc);
     }
 
@@ -720,7 +1074,7 @@ const Parser = struct {
         while (self.peek().kind != .kw_end and self.peek().kind != .eof) {
             const pat = try self.parseExpr();
             const guard: ?*const Expr = if (self.match(.kw_when)) try self.parseExpr() else null;
-            _ = self.match(.arrow);
+            try self.expect(.arrow, "`->`");
             const body = try self.parseSeq(.kw_end, .eof, .eof);
             try arms.append(self.alloc, .{ .pattern = pat, .guard = guard, .body = body });
         }
@@ -732,7 +1086,11 @@ const Parser = struct {
         switch (t.kind) {
             .int_lit => {
                 _ = self.advance();
-                return self.box(.{ .int_val = parseCleanInt(t.lexeme) });
+                const v = parseIntExact(t.lexeme) orelse blk: {
+                    try self.note(t, "the integer `{s}`, which does not fit in 64 bits", .{t.lexeme});
+                    break :blk 0;
+                };
+                return self.box(.{ .int_val = v });
             },
             .kw_true => {
                 _ = self.advance();
@@ -757,6 +1115,13 @@ const Parser = struct {
             .at => {
                 _ = self.advance();
                 const nm = self.advance();
+                // Elixir reads an attribute where it is used: after `@k 5`,
+                // `def f, do: @k`, `@k 6`, f() is 5. Reading every use at the
+                // last value gave f() == 6. A use with no integer value above
+                // it stays a reference, which Layer A refuses.
+                if (self.consts) |cs| {
+                    if (cs.get(nm.lexeme)) |v| return self.box(.{ .int_val = v });
+                }
                 return self.box(.{ .attr_ref = nm.lexeme });
             },
             .alias_ident => {
@@ -777,36 +1142,43 @@ const Parser = struct {
                         },
                     });
                 }
-                if (self.match(.slash) and self.peek().kind == .int_lit) {
+                if (self.peek().kind == .slash and self.peekAt(1).kind == .int_lit) {
+                    _ = self.advance();
                     const ar = self.advance();
+                    // Meant for a capture `&name/arity`, but `x / 2` is division.
+                    try self.note(t, "`{s}/{s}`, read as a function name and arity", .{ t.lexeme, ar.lexeme });
                     const combined = try std.fmt.allocPrint(self.alloc, "{s}/{s}", .{ t.lexeme, ar.lexeme });
                     return self.box(.{ .atom_val = combined });
                 }
                 return self.box(.{ .var_ref = t.lexeme });
             },
             .lparen => {
+                const open = self.pos;
                 _ = self.advance();
                 const inner = try self.parseExpr();
-                _ = self.match(.rparen);
+                // `(a; b)` is a block whose value is `b`; it was read as `a`.
+                try self.close(open, .rparen, "`)`");
                 return inner;
             },
             .lbrace => {
+                const open = self.pos;
                 _ = self.advance();
                 var elems: std.ArrayList(*const Expr) = .empty;
                 while (self.peek().kind != .rbrace and self.peek().kind != .eof) {
                     try elems.append(self.alloc, try self.parseExpr());
-                    _ = self.match(.comma);
+                    try self.expectSeparator(.rbrace, "`}`");
                 }
-                _ = self.match(.rbrace);
+                try self.close(open, .rbrace, "`}`");
                 return self.box(.{ .tuple = try elems.toOwnedSlice(self.alloc) });
             },
             .lbracket => {
+                const open = self.pos;
                 _ = self.advance();
                 if (self.match(.rbracket)) return self.box(.{ .list_lit = &.{} });
                 const first = try self.parseExpr();
                 if (self.match(.pipe_bar)) {
                     const tail = try self.parseExpr();
-                    _ = self.match(.rbracket);
+                    try self.close(open, .rbracket, "`]`");
                     return self.box(.{ .list_cons = .{ .head = first, .tail = tail } });
                 }
                 var items: std.ArrayList(*const Expr) = .empty;
@@ -815,10 +1187,11 @@ const Parser = struct {
                     if (self.peek().kind == .rbracket) break;
                     try items.append(self.alloc, try self.parseExpr());
                 }
-                _ = self.match(.rbracket);
+                try self.close(open, .rbracket, "`]`");
                 return self.box(.{ .list_lit = try items.toOwnedSlice(self.alloc) });
             },
             .map_open => {
+                const open = self.pos;
                 _ = self.advance();
                 if (self.match(.rbrace)) return self.box(.{ .map_lit = &.{} });
                 const first = try self.parseExpr();
@@ -826,9 +1199,9 @@ const Parser = struct {
                     var updates: std.ArrayList(*const Expr) = .empty;
                     while (self.peek().kind != .rbrace and self.peek().kind != .eof) {
                         try updates.append(self.alloc, try self.parseExpr());
-                        _ = self.match(.comma);
+                        try self.expectSeparator(.rbrace, "`}`");
                     }
-                    _ = self.match(.rbrace);
+                    try self.close(open, .rbrace, "`}`");
                     return self.box(.{ .map_update = .{ .base = first, .updates = try updates.toOwnedSlice(self.alloc) } });
                 }
                 var fields: std.ArrayList(*const Expr) = .empty;
@@ -837,65 +1210,59 @@ const Parser = struct {
                     if (self.peek().kind == .rbrace) break;
                     try fields.append(self.alloc, try self.parseExpr());
                 }
-                _ = self.match(.rbrace);
+                try self.close(open, .rbrace, "`}`");
                 return self.box(.{ .map_lit = try fields.toOwnedSlice(self.alloc) });
             },
             .bin_open => {
-                _ = self.advance();
-                var bits: usize = 0;
-                var byte_count: usize = 0;
-                while (self.peek().kind != .bin_close and self.peek().kind != .eof) {
-                    const tok = self.advance();
-                    if (tok.kind == .colon and self.peek().kind == .int_lit) {
-                        bits = @intCast(parseCleanInt(self.advance().lexeme));
-                    } else if (tok.kind == .int_lit) {
-                        byte_count += 1;
-                    }
-                }
+                const open_tok = self.advance();
+                const start = self.pos;
+                while (self.peek().kind != .bin_close and self.peek().kind != .eof) _ = self.advance();
+                const content = self.toks[start..self.pos];
                 _ = self.match(.bin_close);
-                const bytes = if (bits > 0) bits / 8 else byte_count;
-                return self.box(.{ .bin_zeros = bytes });
+                if (binZerosExact(content)) |bytes| return self.box(.{ .bin_zeros = bytes });
+                // Any other binary used to become that many zero bytes, whatever
+                // it held: `<<x::8>> == <<0>>` held for every x (falsifier f34).
+                try self.note(open_tok, "a binary literal other than `<<>>`, `<<0::N>>` (N a multiple of 8) or `<<0, ..., 0>>`", .{});
+                return self.box(.{ .bin_zeros = legacyBinBytes(content) });
             },
             .kw_if => {
                 _ = self.advance();
                 const cond = try self.parseExpr();
                 if (self.match(.comma)) {
                     // Inline `if cond, do: a, else: b`
-                    _ = self.match(.atom); // do
-                    _ = self.match(.colon);
+                    try self.expectKeyword("do");
                     const th = try self.parseExpr();
                     var el: *const Expr = try self.box(.{ .atom_val = "nil" });
                     if (self.match(.comma)) {
-                        _ = self.match(.atom); // else
-                        _ = self.match(.colon);
+                        try self.expectKeyword("else");
                         el = try self.parseExpr();
                     }
                     return self.box(.{ .if_expr = .{ .cond = cond, .then_br = th, .else_br = el } });
                 }
-                _ = self.match(.kw_do);
+                const do_at = try self.openDo();
                 const th = try self.parseSeq(.kw_else, .kw_end, .eof);
                 var el: *const Expr = try self.box(.{ .atom_val = "nil" });
                 if (self.match(.kw_else)) {
                     el = try self.parseSeq(.kw_end, .eof, .eof);
                 }
-                _ = self.match(.kw_end);
+                try self.closeDo(do_at);
                 return self.box(.{ .if_expr = .{ .cond = cond, .then_br = th, .else_br = el } });
             },
             .kw_case => {
                 _ = self.advance();
                 const scrut = try self.parseExpr();
-                _ = self.match(.kw_do);
+                const do_at = try self.openDo();
                 const arms = try self.parseCaseArms();
-                _ = self.match(.kw_end);
+                try self.closeDo(do_at);
                 return self.box(.{ .case_expr = .{ .scrutinee = scrut, .arms = arms } });
             },
             .kw_receive => {
                 const rl = t.line;
                 const rc = t.col;
                 _ = self.advance();
-                _ = self.match(.kw_do);
+                const do_at = try self.openDo();
                 const arms = try self.parseCaseArms();
-                _ = self.match(.kw_end);
+                try self.closeDo(do_at);
                 var catch_all = false;
                 for (arms) |arm| {
                     if (arm.pattern.* == .var_ref and arm.guard == null) catch_all = true;
@@ -903,22 +1270,33 @@ const Parser = struct {
                 return self.box(.{ .receive_expr = .{ .line = rl, .col = rc, .has_catch_all = catch_all, .arms = arms } });
             },
             .kw_fn => {
+                const open = self.pos;
                 _ = self.advance();
                 var params: std.ArrayList([]const u8) = .empty;
                 while (self.peek().kind != .arrow and self.peek().kind != .eof) {
                     const p = self.advance();
                     if (p.kind == .ident) try params.append(self.alloc, p.lexeme);
                 }
-                _ = self.match(.arrow);
+                try self.expect(.arrow, "`->`");
                 const body = try self.parseSeq(.kw_end, .eof, .eof);
-                _ = self.match(.kw_end);
+                try self.close(open, .kw_end, "`end`");
                 return self.box(.{ .fn_anon = .{ .params = try params.toOwnedSlice(self.alloc), .body = body } });
             },
             else => {
                 _ = self.advance();
+                try self.note(t, "`{s}` where an expression should start", .{t.lexeme});
                 return self.box(.{ .atom_val = "unknown" });
             },
         }
+    }
+
+    /// `spec(e)` -> `e`, noting a `spec(...)` that does not have exactly one
+    /// argument: the others used to be dropped.
+    fn contractBody(self: *Parser, attr_tok: Token, e: *const Expr) !*const Expr {
+        if (e.* == .call and e.call.target_mod == null and std.mem.eql(u8, e.call.func, "spec") and e.call.args.len != 1) {
+            try self.note(attr_tok, "a `spec(...)` with {d} arguments", .{e.call.args.len});
+        }
+        return unwrapSpec(e);
     }
 };
 
@@ -1016,8 +1394,10 @@ fn parseChoreographyList(
 }
 
 pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u8) ![]ModuleAst {
-    const toks = try tokenize(alloc, src);
-    var p = Parser{ .alloc = alloc, .toks = toks };
+    var lex_lossy: std.ArrayList(Lossy) = .empty;
+    var semis: std.ArrayList(Pos) = .empty;
+    const toks = try tokenizeLossy(alloc, src, &lex_lossy, &semis);
+    var p = Parser{ .alloc = alloc, .toks = toks, .lossy = lex_lossy, .semis = semis.items };
     var mods: std.ArrayList(ModuleAst) = .empty;
 
     while (p.peek().kind != .eof) {
@@ -1026,7 +1406,8 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
             continue;
         }
         const mod_name = try p.parseAliasPath();
-        _ = p.match(.kw_do);
+        const mod_do = p.peek();
+        const has_do = p.match(.kw_do);
 
         var mod = ModuleAst{
             .file = file_path,
@@ -1050,6 +1431,10 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
             .funcs = &.{},
             .mailbox_capacity = null,
         };
+        if (!has_do) mod.lossy = .{ .pos = posOf(mod_do), .what = "a `defmodule` with no `do`" };
+        p.consts = &mod.constants;
+        p.lost = null;
+        defer p.consts = null;
 
         var caps: std.ArrayList([]const u8) = .empty;
         var declass: std.ArrayList([]const u8) = .empty;
@@ -1069,13 +1454,39 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
         var pend_hk: ?[]const u8 = null;
         var pend_ht: ?[]const u8 = null;
         var pend_nif: ?NifDecl = null;
+        // Where the pending contracts are, for `FuncDecl.lossy`.
+        var pend_regions: std.ArrayList(Region) = .empty;
+        // A note made while reading a pending contract, wherever it falls.
+        var pend_note: ?Lossy = null;
+        // Depth in a `do ... end` or `fn ... end` block at module level that
+        // this parser does not read: a nested `defmodule`, `if`, `for`,
+        // `quote`, `defmacro`. Its `end` used to end the module, and what came
+        // after it was dropped without a word.
+        var skip_depth: usize = 0;
 
-        while (p.peek().kind != .kw_end and p.peek().kind != .eof) {
+        while (p.peek().kind != .eof) {
             const tk = p.peek();
+            if (skip_depth > 0) {
+                switch (tk.kind) {
+                    .kw_do, .kw_fn => skip_depth += 1,
+                    .kw_end => skip_depth -= 1,
+                    else => {},
+                }
+                _ = p.advance();
+                continue;
+            }
+            if (tk.kind == .kw_end) break;
             if (p.match(.kw_use)) {
                 const target = try p.parseAliasPath();
                 if (std.mem.eql(u8, target, "GenServer")) mod.uses_genserver = true;
                 if (std.mem.eql(u8, target, "Quintessence.Nif")) mod.is_nif_stub = true;
+                // `use` runs the target's `__using__` macro, which can define
+                // or wrap functions here. Only these targets are known.
+                const known_use = std.mem.eql(u8, target, "Quintessence.Face") or
+                    std.mem.eql(u8, target, "Quintessence.Nif") or std.mem.eql(u8, target, "GenServer");
+                if (!known_use and mod.lossy == null) {
+                    mod.lossy = .{ .pos = posOf(tk), .what = try std.fmt.allocPrint(alloc, "`use {s}` (the code its `__using__` adds)", .{target}) };
+                }
                 while (p.match(.comma)) {
                     const kv = try p.parseExpr();
                     if (kv.* == .kv_pair) {
@@ -1092,15 +1503,30 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
                 }
                 continue;
             }
-            if (p.match(.kw_import) or p.match(.kw_alias)) {
+            const is_require = tk.kind == .ident and std.mem.eql(u8, tk.lexeme, "require");
+            if (p.match(.kw_import) or p.match(.kw_alias) or is_require) {
+                if (is_require) _ = p.advance();
                 _ = try p.parseAliasPath();
+                // Options: `import Bitwise, only: [band: 2]`, `alias A.B, as: C`.
+                while (p.match(.comma)) _ = try p.parseExpr();
                 continue;
             }
             if (p.match(.at)) {
                 const attr = p.advance();
                 const aname = attr.lexeme;
                 if (std.mem.eql(u8, aname, "moduledoc") or std.mem.eql(u8, aname, "doc") or std.mem.eql(u8, aname, "impl")) {
+                    const n0 = p.lossy.items.len;
                     _ = try p.parseExpr();
+                    _ = try p.finishAttr(posOf(tk), n0);
+                    continue;
+                }
+                // Typespecs say nothing the encoding uses; their syntax
+                // (`::`, `|`, `when`) is skipped, not read.
+                const typespecs = [_][]const u8{ "spec", "type", "typep", "opaque", "typedoc", "callback", "macrocallback" };
+                var is_typespec = false;
+                for (typespecs) |ts| is_typespec = is_typespec or std.mem.eql(u8, aname, ts);
+                if (is_typespec) {
+                    p.skipRest();
                     continue;
                 }
                 if (std.mem.eql(u8, aname, "trusted")) {
@@ -1108,16 +1534,22 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
                     pend_trusted = true;
                     continue;
                 }
-                if (std.mem.eql(u8, aname, "pre")) {
-                    try pend_pres.append(alloc, Parser.unwrapSpec(try p.parseExpr()));
-                    continue;
-                }
-                if (std.mem.eql(u8, aname, "post")) {
-                    try pend_posts.append(alloc, Parser.unwrapSpec(try p.parseExpr()));
-                    continue;
-                }
-                if (std.mem.eql(u8, aname, "measure")) {
-                    pend_measure = Parser.unwrapSpec(try p.parseExpr());
+                const is_contract = std.mem.eql(u8, aname, "pre") or std.mem.eql(u8, aname, "post") or std.mem.eql(u8, aname, "measure");
+                if (is_contract) {
+                    const n0 = p.lossy.items.len;
+                    if (std.mem.eql(u8, aname, "measure") and pend_measure != null) {
+                        try p.note(attr, "a second `@measure` for the same function (the first was dropped)", .{});
+                    }
+                    const c = try p.contractBody(attr, try p.parseExpr());
+                    if (std.mem.eql(u8, aname, "pre")) try pend_pres.append(alloc, c);
+                    if (std.mem.eql(u8, aname, "post")) try pend_posts.append(alloc, c);
+                    if (std.mem.eql(u8, aname, "measure")) pend_measure = c;
+                    try pend_regions.append(alloc, regionTo(posOf(tk), p.toks[p.pos - 1]));
+                    // A contract read in part: `@post spec((result;\n 0) == x)`
+                    // was noted on a line outside its region.
+                    if (try p.finishAttr(posOf(tk), n0)) |l| {
+                        if (pend_note == null) pend_note = l;
+                    }
                     continue;
                 }
                 if (std.mem.eql(u8, aname, "invariant")) {
@@ -1148,12 +1580,18 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
                 }
                 if (std.mem.eql(u8, aname, "secret")) {
                     const se = try p.parseExpr();
+                    var read_all = se.* == .list_lit;
                     if (se.* == .list_lit) {
                         for (se.list_lit) |item| {
                             if (item.* == .kv_pair) {
                                 try mod.secrets.put(alloc, item.kv_pair.key, atomStr(item.kv_pair.val));
-                            }
+                            } else read_all = false;
                         }
+                    }
+                    // A secret the parser cannot read is a non-interference
+                    // check that silently never runs: refuse the module.
+                    if (!read_all and mod.lossy == null) {
+                        mod.lossy = .{ .pos = posOf(attr), .what = "a `@secret` that is not a keyword list such as `[key: :confidential]`" };
                     }
                     continue;
                 }
@@ -1202,35 +1640,80 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
                     pend_nif = .{ .name = nm, .arity = 0, .schedule = sched, .budget_us = bud, .line = attr.line, .col = attr.col };
                     continue;
                 }
-                // Module integer constant `@max_payload 1_048_576`
+                // Module integer constant `@max_payload 1_048_576`, kept only
+                // when it was read exactly: a literal too large for 64 bits
+                // used to be kept as 0.
+                // `@before_compile` adds code at the end of the module.
+                if (std.mem.eql(u8, aname, "before_compile") and mod.lossy == null) {
+                    mod.lossy = .{ .pos = posOf(tk), .what = "`@before_compile` (the code it adds)" };
+                }
+                const lossy_before = p.lossy.items.len;
                 const val = try p.parseExpr();
-                if (val.* == .int_val) {
+                const partial = try p.finishAttr(posOf(tk), lossy_before);
+                if (val.* == .int_val and partial == null) {
                     try mod.constants.put(alloc, aname, val.int_val);
+                } else {
+                    // `@k` now holds something else: a later use must not
+                    // read the integer it held before.
+                    _ = mod.constants.remove(aname);
                 }
                 continue;
             }
             if (p.peek().kind == .kw_def or p.peek().kind == .kw_defp) {
+                const notes_before = p.lossy.items.len;
                 const is_priv = p.advance().kind == .kw_defp;
                 const fn_tok = p.advance();
                 var params: std.ArrayList(*const Expr) = .empty;
+                const params_open = p.pos;
                 if (p.match(.lparen)) {
                     while (p.peek().kind != .rparen and p.peek().kind != .eof) {
                         try params.append(alloc, try p.parseExpr());
-                        _ = p.match(.comma);
+                        try p.expectSeparator(.rparen, "`)`");
                     }
-                    _ = p.match(.rparen);
+                    try p.close(params_open, .rparen, "`)`");
                 }
                 const guard: ?*const Expr = if (p.match(.kw_when)) try p.parseExpr() else null;
                 var body: *const Expr = undefined;
-                if (p.match(.comma)) {
-                    _ = p.match(.atom); // do
-                    _ = p.match(.colon);
+                // The token where this clause stops being read as Elixir reads
+                // it, if any. The clause's region runs to the end of its line.
+                var region_end = p.toks[p.pos - 1];
+                const short_form = p.match(.comma);
+                if (short_form) {
+                    try p.expectKeyword("do");
                     body = try p.parseExpr();
+                    // Text left on the line after a `do:` body was skipped:
+                    // `do: x > 0 && false` was read as `do: x > 0`.
+                    if (p.peek().kind != .kw_end) try p.checkJuxtaposed();
+                    region_end = p.toks[p.pos - 1];
                 } else {
-                    _ = p.match(.kw_do);
+                    // Without its `do`, where the clause ends is not known.
+                    if (p.peek().kind != .kw_do and p.lost == null) {
+                        p.lost = .{ .pos = posOf(p.peek()), .what = "a `def` with neither `do` nor `, do:`" };
+                    }
+                    try p.expect(.kw_do, "`do`");
+                    const end_at = p.matchingEnd(p.pos);
                     body = try p.parseSeq(.kw_end, .eof, .eof);
-                    _ = p.match(.kw_end);
+                    region_end = p.toks[p.pos - 1];
+                    // The body stopped before its `end` (`cond do ... end` was
+                    // read as `cond`, a `rescue` clause was dropped) or read
+                    // past it. Go on from that `end`, so that the functions
+                    // after this one are read in place.
+                    if (p.pos < end_at) {
+                        region_end = p.peek();
+                        try p.note(p.peek(), "`{s}` where `end` should be", .{p.peek().lexeme});
+                    } else if (p.pos > end_at) {
+                        try p.note(p.toks[end_at], "a body read past its `end`", .{});
+                    }
+                    p.pos = end_at;
+                    try p.expect(.kw_end, "`end`");
                 }
+                const clause_region = regionTo(posOf(tk), region_end);
+                // A note made while reading the clause marks it wherever it
+                // falls: in `do: (x;` and `x + 1)` on the next line, the
+                // missing `)` was noted outside the clause's region.
+                const clause_lossy = firstLossyIn(p.lossy.items, &.{clause_region}) orelse
+                    (if (p.lossy.items.len > notes_before) p.lossy.items[notes_before] else null);
+                if (short_form and clause_lossy != null) p.skipRest();
                 const pslice = try params.toOwnedSlice(alloc);
                 if (pend_nif) |*nd| {
                     nd.arity = pslice.len;
@@ -1255,9 +1738,16 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
                     for (prev.clauses) |c| try merged.append(alloc, c);
                     try merged.append(alloc, clause);
                     prev.clauses = try merged.toOwnedSlice(alloc);
+                    if (prev.lossy == null) prev.lossy = clause_lossy;
                 } else {
                     var cl_list: std.ArrayList(FuncClause) = .empty;
                     try cl_list.append(alloc, clause);
+                    // Contracts first, then the clause: the first note in their
+                    // regions, else one made while reading them.
+                    try pend_regions.append(alloc, clause_region);
+                    const fn_lossy = firstLossyIn(p.lossy.items, pend_regions.items) orelse pend_note orelse clause_lossy;
+                    pend_regions.clearRetainingCapacity();
+                    pend_note = null;
                     try funcs.append(alloc, .{
                         .name = fn_tok.lexeme,
                         .is_private = is_priv,
@@ -1272,6 +1762,7 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
                         .clauses = try cl_list.toOwnedSlice(alloc),
                         .line = fn_tok.line,
                         .col = fn_tok.col,
+                        .lossy = fn_lossy,
                     });
                     pend_pres = .empty;
                     pend_posts = .empty;
@@ -1283,8 +1774,30 @@ pub fn parseFile(alloc: std.mem.Allocator, file_path: []const u8, src: []const u
                 }
                 continue;
             }
-            _ = tk;
+            // Skipped. Contracts waiting for a function would go to whatever
+            // `def` comes next, not to the construct they were written for.
+            if (pend_pres.items.len > 0 or pend_posts.items.len > 0 or pend_measure != null) {
+                try p.note(tk, "contracts separated from their function by `{s}`", .{tk.lexeme});
+                try pend_regions.append(alloc, regionTo(posOf(tk), tk));
+            }
+            // Code at module level can define, redefine or wrap the functions
+            // here (`defdelegate`, `Module.put_attribute`, a nested
+            // `defmodule`, `if ... do def ... end`). Layer A reads a function
+            // only when the parser reads all of its module.
+            if (mod.lossy == null) {
+                mod.lossy = .{ .pos = posOf(tk), .what = try std.fmt.allocPrint(alloc, "module-level code (`{s}`)", .{tk.lexeme}) };
+            }
+            if (tk.kind == .kw_do or tk.kind == .kw_fn) skip_depth = 1;
             _ = p.advance();
+        }
+        if (p.lost) |l| {
+            if (mod.lossy == null) mod.lossy = l;
+        }
+        if ((pend_pres.items.len > 0 or pend_posts.items.len > 0 or pend_measure != null) and mod.lossy == null) {
+            mod.lossy = .{ .pos = posOf(p.peek()), .what = "a contract with no function after it" };
+        }
+        if (p.peek().kind != .kw_end and mod.lossy == null) {
+            mod.lossy = .{ .pos = posOf(p.peek()), .what = "a `defmodule` with no `end`" };
         }
         _ = p.match(.kw_end);
 
