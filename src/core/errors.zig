@@ -252,7 +252,7 @@ pub const CATALOGUE = [_]ErrorSpec{
         .layer = .evidence,
         .exit_code = .incomplete_evidence,
         .rule = "Alethe / Multi-Solver Cross-Check",
-        .falsifier = "Independent solvers disagreed or the emitted Alethe proof certificate failed DAG / premise / empty-clause `(cl)` kernel checking.",
+        .falsifier = "Independent solvers disagreed, or the emitted Alethe certificate failed the structural check (proof shape, premise order, final empty clause `(cl)`). The structural check does not validate rule applications.",
         .remedy = "Inspect emitted `.smt2` and `.alethe` artifacts in the verification output directory.",
     },
     .{
@@ -261,8 +261,17 @@ pub const CATALOGUE = [_]ErrorSpec{
         .layer = .evidence,
         .exit_code = .incomplete_evidence,
         .rule = "Trust-Level Gate",
-        .falsifier = "Verification reached local Warrant/Receipt TrustLevel 4, whereas `--require-level-5` requires external batch Coq + Lean 4 kernel QEDs.",
+        .falsifier = "Verification reached a trust level below 5, whereas `--require-level-5` requires external batch Coq + Lean 4 kernel QEDs.",
         .remedy = "Level 5 is not available in this version. The emitted `.v` and `.lean` obligations must pass a Coq and a Lean 4 kernel check first (planned, milestones M2 and M5).",
+    },
+    .{
+        .code = "Q-505",
+        .name = "NO_EVIDENCE",
+        .layer = .evidence,
+        .exit_code = .incomplete_evidence,
+        .rule = "Trust Level from the Checks that Ran (hole H11)",
+        .falsifier = "The run checked no obligation, or an obligation has no passed check, so the run has no trust level. A level or `VERIFIED` here would claim evidence that does not exist.",
+        .remedy = "Select modules and layers that produce obligations (for example `--layer a`), and fix the solver run of any obligation that no solver answered `unsat`.",
     },
 
     // Q-6xx: Vacuity probes (V1-V4), mutation score, and bounded counterexamples

@@ -45,12 +45,12 @@ three properties the standard BEAM toolchain does not:
 ====
 *Status: alpha prototype (`0.1.0`). Its output is not a proof certificate.*
 
-What runs today, checked on 2026-12-07 with Zig 0.17.1 and three solver pairs
+What runs today, checked on 2026-12-08 with Zig 0.17.1 and three solver pairs
 (Z3 4.8.12 with cvc5 1.1.2, Z3 4.13.0 with cvc5 1.3.4, Z3 5.3.1 with cvc5 1.4.2):
 
-* The Zig engine and the CLI build. The 13 Zig unit tests pass.
+* The Zig engine and the CLI build. The 24 Zig unit tests pass.
 * The end-to-end suite (`tests/quintessence/run_suite.sh`) passes with each
-  pair: 16 numbered cases and 54 falsifier files
+  pair: 21 numbered cases and 54 falsifier files
   (`tests/quintessence/falsifiers/`). Case 2 checks that the worked example
   fails, and why: `drift_of` is refused, and `depth` gets a false `Q-501`
   (hole H13). The committed NIF receipt hash does not match a fresh build
@@ -80,8 +80,12 @@ Limits of the evidence. Read them before you rely on a result:
   The NIF receipt records all of C1 to C12 as `proved`. Treat those entries as
   not checked.
 * The mutation engine is local code that uses Z3 only. It does not call ECHIDNA.
-* The maximum trust level is 4. Level 5 needs Coq and Lean 4 kernel checks of the
-  emitted obligations, and this version does not run them.
+* The trust level comes only from the checks that ran (hole H11, owner ruling of
+  2026-12-07). This version runs Z3, cvc5 and the structural Alethe check, so the
+  highest level it can give is 2, which the report calls `ADVISORY`. Level 3
+  needs a checked certificate, level 4 a kernel check, and level 5 Coq and Lean 4
+  kernel checks of the emitted obligations. This version runs none of them. It
+  writes no receipt and never reports `VERIFIED`.
 * No Agda, Rocq or Lean proof of the design exists in this repository.
   link:docs/status/PROOF-STATUS.adoc[The proof ledger] has no project row.
 
@@ -107,9 +111,9 @@ QF_UFLIA / QF_BV   K-CUT + k=12 BMC    Idris2 ABI / Zig C1-C12 / MaxPlus
   |                  |                   |
   +---------+--------+---------+---------+
             v
-   Z3 + CVC5 + Native Alethe Proof-DAG Kernel  ->  6-Kind Mutation (>= 95%)
+   Z3 + CVC5 + structural Alethe check  ->  6-Kind Mutation (>= 95%)
             v
-   TrustLevel 4 Warrant/Receipt  ->  batch Coq + Lean (planned)  ->  Level 5 Receipt
+   Warrant (level from the checks that ran; 2 today)  ->  batch Coq + Lean (planned)  ->  Level 5 Receipt
 ----
 
 == What exists in this repository
@@ -169,7 +173,7 @@ link:docs/decisions/0004-three-layer-architecture.adoc[ADR-0004].
 just build                                                       # build libquintessence.so + CLI
 ./src/interface/ffi/zig-out/bin/quintessence doctor              # check Z3, CVC5, Zig, Alethe kernel
 ./src/interface/ffi/zig-out/bin/quintessence verify examples/quintessence
-just test                                                        # 13 Zig unit tests + E2E suite and falsifiers
+just test                                                        # 24 Zig unit tests + E2E suite and falsifiers
 just validate                                                    # RSR structure, deed, AI guide
 ----
 

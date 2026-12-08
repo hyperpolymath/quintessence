@@ -29,8 +29,9 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
   three controls gave false refutations at b676f61. The worked example now
   fails honestly: `drift_of` is refused (`Enum.reduce/3`), `depth` gets a false
   `Q-501` until the call rule of WP-28 (hole H13), and `popcount` carries the
-  `@pre spec(n >= 0)` it needs to terminate. Suite case 15 now runs on a module
-  that verifies, so it tests only the level gate. The causes, at b676f61:
+  `@pre spec(n >= 0)` it needs to terminate. Suite cases 15 and 18 to 20 now run
+  on a module that verifies, so only the level gate or the evidence rule each
+  one tests can fail it. The causes, at b676f61:
 ** invented facts: `f(...) >= 0` for the function's own results, `n >= 0`
    without a `@pre`, and an `n > 0` clause guard that Elixir does not have;
 ** approximated library calls: every `band/2` as `band(n, n - 1)`, every
@@ -49,6 +50,15 @@ https://semver.org/spec/v2.0.0.html[Semantic Versioning].
    level ended the module, and the functions after it were dropped without a
    word; code that `use` adds was not read; and every use of an attribute read
    the last value given to it.
+* Trust level from the checks that ran (2026-12-07, hole H11, owner ruling of
+  the same day). Every run with no diagnostics printed
+  `VERIFIED  TrustLevel=4`, including a run that checked nothing. Each obligation now has
+  an evidence record of the checks that ran, and the run takes the lowest level
+  of its obligations. A run with no obligations has no level and fails with
+  `Q-505`. Solvers that disagree fail the run with `Q-503`. This version
+  reaches level 2 (`ADVISORY`) at most and writes no receipt. A failed run no
+  longer leaves an earlier run's warrant or receipt in the output directory.
+  Suite cases 17 to 21 check this, and the doctor reports level 2.
 * Example truthfulness (H10, 2026-11-19): `examples/quintessence/README.adoc` no
   longer prints output that no tool produced; it shows real CLI output.
   `examples/quintessence/mix/tasks/verify.ex` is marked as a design sketch

@@ -12,9 +12,11 @@
 //   Stage 6: Layer C C1-C12 + MaxPlus + `.so` build & dlopen + receipt (`layer_c.zig`)
 //   Stage 7-8: Z3 + CVC5 + Native Alethe Proof-DAG Kernel check (`smt_alethe.zig`)
 //   Stage 9: ECHIDNA 6-Kind Mutation Engine (`vacuity_mutation.zig`)
-//   Stage 10: Warrant & Receipt JCS emission + Human / JSON / SARIF reporters.
+//   Stage 10: Trust level from the checks that ran (`evidence.zig`), Warrant JCS
+//             emission + Human / JSON / SARIF reporters.
 
 const std = @import("std");
+pub const evidence = @import("evidence.zig");
 pub const errors = @import("errors.zig");
 pub const jcs = @import("jcs.zig");
 pub const ast = @import("elixir_ast.zig");
@@ -53,7 +55,8 @@ pub const VerifyOptions = struct {
 
 pub const RunSummary = struct {
     exit_code: errors.ExitCode,
-    trust_level: u8,
+    /// Null when the run has a diagnostic or no level (`evidence.runLevel`).
+    trust_level: ?u8,
     modules_checked: usize,
     obligations_proved: usize,
     alethe_steps: usize,
@@ -64,18 +67,24 @@ pub const RunSummary = struct {
     output_text: []const u8,
 };
 
-/// snip: constant 4; raise only together with a real batch kernel run (M2/M5).
-pub const max_local_trust_level: u8 = 4;
-
-/// Highest trust level that this build can award for a run with `diag_count`
-/// diagnostics. Level 5 needs a Coq and a Lean 4 kernel check of the emitted
-/// `.v` and `.lean` obligations. This version emits those files and does not
-/// check them, so a `coqc` or `lean` binary on PATH must not raise the level.
-pub fn localTrustLevel(diag_count: usize) u8 {
-    return if (diag_count > 0) 0 else max_local_trust_level;
+/// The evidence of one obligation: only the checks that ran and passed (hole
+/// H11). The trust level comes from this record (`evidence.level`), never from
+/// the absence of diagnostics. A `coqc` or `lean` binary on PATH adds nothing:
+/// this version emits the `.v` and `.lean` obligations and does not check them.
+pub fn evidenceOf(c: smt.ObligationCheck) evidence.Evidence {
+    const cert = !c.fast_mode and c.alethe_artifact != null;
+    return .{
+        .z3_unsat = c.z3_status == .unsat,
+        .cvc5_unsat = !c.fast_mode and c.cvc5_status == .unsat,
+        .cert_present = cert,
+        .cert_shape_checked = cert and c.alethe.valid_qed,
+        .cert_hole_steps = if (cert) c.alethe.rewrite_holes else 0,
+        // In fast mode cvc5 did not run and `cvc5_status` copies Z3's answer.
+        .refuted = c.z3_status == .sat or (!c.fast_mode and c.cvc5_status == .sat),
+    };
 }
 
-// Checked end to end by case 16 of tests/quintessence/run_suite.sh.
+// Checked end to end by cases 16 to 21 of tests/quintessence/run_suite.sh.
 
 fn collectExFiles(alloc: std.mem.Allocator, io: std.Io, target: []const u8, out: *std.ArrayList([]const u8)) !void {
     if (std.mem.endsWith(u8, target, ".ex")) {
@@ -115,6 +124,19 @@ fn inferBaseDir(file_path: []const u8) []const u8 {
 pub fn runVerify(alloc: std.mem.Allocator, io: std.Io, opts: VerifyOptions) !RunSummary {
     const mk = try std.process.run(alloc, io, .{ .argv = &.{ "mkdir", "-p", opts.out_dir } });
     _ = mk;
+
+    // A warrant or receipt in the output directory must come from this run
+    // (hole H11). A run with no level writes neither, so a file left by an
+    // earlier run would claim a level that no check of this run supports, with
+    // the same QIR hash when the input is unchanged. Remove both before any
+    // check runs. If one cannot be removed, the run fails.
+    for ([_][]const u8{ "warrant.json", "receipt.json" }) |name| {
+        const stale = try std.fmt.allocPrint(alloc, "{s}/{s}", .{ opts.out_dir, name });
+        std.Io.Dir.cwd().deleteFile(io, stale) catch |err| switch (err) {
+            error.FileNotFound => {},
+            else => return err,
+        };
+    }
 
     var diags: std.ArrayList(errors.Diagnostic) = .empty;
     var checks: std.ArrayList(smt.ObligationCheck) = .empty;
@@ -228,17 +250,66 @@ pub fn runVerify(alloc: std.mem.Allocator, io: std.Io, opts: VerifyOptions) !Run
         );
     }
 
-    const trust_level = localTrustLevel(diags.items.len);
+    // Stage 10: the trust level comes only from the checks that ran (H11).
+    const records = try alloc.alloc(evidence.Evidence, checks.items.len);
+    for (checks.items, records) |c, *r| r.* = evidenceOf(c);
+    const computed_level = evidence.runLevel(records);
+    const ref_file: []const u8 = if (all_mods.items.len > 0)
+        all_mods.items[0].file
+    else if (opts.paths.len > 0)
+        opts.paths[0]
+    else
+        ".";
 
-    if (diags.items.len == 0 and opts.require_level_5 and trust_level < 5) {
-        try diags.append(alloc, .{
-            .code = "Q-504",
-            .file = if (all_mods.items.len > 0) all_mods.items[0].file else ".",
-            .line = 1,
-            .col = 1,
-            .message = "Local Warrant/Receipt verified at TrustLevel 4 (`z3` + `cvc5` + `alethe-kernel` + `zig`); `--require-level-5` needs Coq and Lean 4 kernel checks of the emitted `.v` and `.lean` obligations, and this version does not run them",
-        });
+    // A run with no level fails, even where no layer raised a diagnostic.
+    if (diags.items.len == 0 and computed_level == null) {
+        var bare: ?smt.ObligationCheck = null;
+        var bare_refuted = false;
+        for (checks.items, records) |c, r| {
+            if (evidence.level(r) == null) {
+                bare = c;
+                bare_refuted = r.refuted;
+                break;
+            }
+        }
+        if (bare != null and bare_refuted) {
+            const c = bare.?;
+            try diags.append(alloc, .{
+                .code = "Q-503",
+                .file = ref_file,
+                .line = 1,
+                .col = 1,
+                .message = try std.fmt.allocPrint(alloc, "Solvers disagree on `{s}`: z3 answered `{s}` and cvc5 answered `{s}`. An answer of `sat` is a counterexample, so the run has no trust level", .{ c.id, @tagName(c.z3_status), @tagName(c.cvc5_status) }),
+            });
+        } else {
+            try diags.append(alloc, .{
+                .code = "Q-505",
+                .file = ref_file,
+                .line = 1,
+                .col = 1,
+                .message = if (bare) |c|
+                    try std.fmt.allocPrint(alloc, "Obligation `{s}` has no passed check (no solver answered `unsat`), so the run has no trust level", .{c.id})
+                else
+                    "The run checked no obligation, so it has no trust level",
+            });
+        }
     }
+
+    if (diags.items.len == 0 and opts.require_level_5) {
+        if (computed_level) |lvl| {
+            if (lvl < 5) {
+                try diags.append(alloc, .{
+                    .code = "Q-504",
+                    .file = ref_file,
+                    .line = 1,
+                    .col = 1,
+                    .message = try std.fmt.allocPrint(alloc, "This run reached trust level {d}; `--require-level-5` needs Coq and Lean 4 kernel checks of the emitted `.v` and `.lean` obligations, and this version does not run them", .{lvl}),
+                });
+            }
+        }
+    }
+
+    const trust_level: ?u8 = if (diags.items.len == 0) computed_level else null;
 
     var total_steps: usize = 0;
     var total_resolutions: usize = 0;
@@ -248,25 +319,30 @@ pub fn runVerify(alloc: std.mem.Allocator, io: std.Io, opts: VerifyOptions) !Run
     }
 
     var warrant_path: ?[]const u8 = null;
-    var receipt_path: ?[]const u8 = null;
+    // A Receipt is a batch-checked Warrant (QUINTESSENCE-EVIDENCE.adoc, "Two
+    // objects, one ladder"). This version runs no batch kernel check, so it
+    // writes no receipt (H11). The Warrant records the level and the evidence.
+    const receipt_path: ?[]const u8 = null;
 
-    if (diags.items.len == 0) {
-        // Emit JCS `quintessence.warrant/v1` and `quintessence.receipt/v1`
+    if (trust_level) |lvl| {
+        // Emit JCS `quintessence.warrant/v1`
         var wraw: std.ArrayList(u8) = .empty;
         try wraw.appendSlice(alloc, "{\"schema\":\"quintessence.warrant/v1\",\"qir_sha256\":");
         try jcs.writeString(alloc, &wraw, &qir_sha);
         try wraw.appendSlice(alloc, try std.fmt.allocPrint(
             alloc,
-            ",\"trust_level\":{d},\"status\":\"{s}\",\"alethe_steps\":{d},\"alethe_resolutions\":{d},\"mutation_score\":{d:.2},\"obligations\":[",
-            .{
-                trust_level,
-                if (trust_level >= 5) "complete" else "local_certified",
-                total_steps,
-                total_resolutions,
-                mut_report.score_pct,
-            },
+            ",\"trust_level\":{d},\"status\":\"{s}\",\"alethe_steps\":{d},\"alethe_resolutions\":{d},\"mutation_score\":",
+            .{ lvl, evidence.warrantStatus(lvl), total_steps, total_resolutions },
         ));
-        for (checks.items, 0..) |c, ci| {
+        try writeMutationScore(alloc, &wraw, mut_report);
+        try wraw.appendSlice(alloc, ",\"tools\":{\"cvc5\":");
+        try jcs.writeString(alloc, &wraw, tc.cvc5_version orelse "unknown");
+        try wraw.appendSlice(alloc, ",\"z3\":");
+        try jcs.writeString(alloc, &wraw, tc.z3_version orelse "unknown");
+        try wraw.appendSlice(alloc, "},\"obligations\":[");
+        for (checks.items, records, 0..) |c, r, ci| {
+            // A run with a level has a level for every obligation.
+            const ol = evidence.level(r).?;
             if (ci > 0) try wraw.append(alloc, ',');
             try wraw.appendSlice(alloc, "{\"id\":");
             try jcs.writeString(alloc, &wraw, c.id);
@@ -278,43 +354,22 @@ pub fn runVerify(alloc: std.mem.Allocator, io: std.Io, opts: VerifyOptions) !Run
             try jcs.writeString(alloc, &wraw, &c.alethe.proof_sha256);
             try wraw.appendSlice(alloc, try std.fmt.allocPrint(
                 alloc,
-                ",\"alethe_steps\":{d},\"rewrite_holes\":{d},\"status\":\"QED\"}}",
-                .{ c.alethe.steps, c.alethe.rewrite_holes },
+                ",\"alethe_steps\":{d},\"rewrite_holes\":{d},\"trust_level\":{d},\"status\":\"{s}\",\"evidence\":",
+                .{ c.alethe.steps, c.alethe.rewrite_holes, ol, evidence.warrantStatus(ol) },
             ));
+            try writeEvidence(alloc, &wraw, r);
+            try wraw.append(alloc, '}');
         }
         try wraw.appendSlice(alloc, "]}");
         const wcanon = try jcs.canonicalizeJsonText(alloc, wraw.items);
-        const wsha = jcs.sha256Hex(wcanon);
         const wp = try std.fmt.allocPrint(alloc, "{s}/warrant.json", .{opts.out_dir});
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = wp, .data = wcanon });
         warrant_path = wp;
-
-        var rraw: std.ArrayList(u8) = .empty;
-        try rraw.appendSlice(alloc, "{\"schema\":\"quintessence.receipt/v1\",\"warrant_sha256\":");
-        try jcs.writeString(alloc, &rraw, &wsha);
-        try rraw.appendSlice(alloc, try std.fmt.allocPrint(
-            alloc,
-            ",\"trust_level\":{d},\"status\":\"{s}\",\"axioms\":[],\"pending_batch_kernels\":{s},\"checks\":[",
-            .{
-                trust_level,
-                if (trust_level >= 5) "complete" else "verified_level_4",
-                "[\"coq\",\"lean4\"]",
-            },
-        ));
-        try rraw.appendSlice(alloc, "{\"kernel\":\"z3\",\"status\":\"unsat\",\"version\":");
-        try jcs.writeString(alloc, &rraw, tc.z3_version orelse "unknown");
-        try rraw.appendSlice(alloc, "},{\"kernel\":\"cvc5-alethe\",\"status\":\"QED\",\"version\":");
-        try jcs.writeString(alloc, &rraw, tc.cvc5_version orelse "unknown");
-        try rraw.appendSlice(alloc, "},{\"kernel\":\"quintessence-alethe-kernel\",\"status\":\"QED\",\"version\":\"0.1.0\"}]}");
-        const rcanon = try jcs.canonicalizeJsonText(alloc, rraw.items);
-        const rp = try std.fmt.allocPrint(alloc, "{s}/receipt.json", .{opts.out_dir});
-        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = rp, .data = rcanon });
-        receipt_path = rp;
     }
 
     const exit_code = errors.worstExitCode(diags.items);
     const formatted = switch (opts.format) {
-        .human => try renderHuman(alloc, all_mods.items, checks.items, nif_results.items, mut_report, diags.items, trust_level, warrant_path, receipt_path, exit_code),
+        .human => try renderHuman(alloc, all_mods.items, checks.items, records, nif_results.items, mut_report, diags.items, trust_level, warrant_path, exit_code),
         .json => try renderJson(alloc, all_mods.items, checks.items, nif_results.items, mut_report, diags.items, trust_level, &qir_sha, warrant_path, receipt_path, exit_code),
         .sarif => try renderSarif(alloc, diags.items),
     };
@@ -333,16 +388,52 @@ pub fn runVerify(alloc: std.mem.Allocator, io: std.Io, opts: VerifyOptions) !Run
     };
 }
 
+fn boolText(x: bool) []const u8 {
+    return if (x) "true" else "false";
+}
+
+/// True when no proof-relevant mutant ran, so a mutation score would be vacuous.
+fn mutationVacuous(m: mutation.MutationReport) bool {
+    return m.total == m.excluded;
+}
+
+fn writeMutationScore(alloc: std.mem.Allocator, out: *std.ArrayList(u8), m: mutation.MutationReport) !void {
+    if (mutationVacuous(m)) {
+        try out.appendSlice(alloc, "null");
+    } else {
+        try out.appendSlice(alloc, try std.fmt.allocPrint(alloc, "{d:.2}", .{m.score_pct}));
+    }
+}
+
+fn writeEvidence(alloc: std.mem.Allocator, out: *std.ArrayList(u8), e: evidence.Evidence) !void {
+    try out.appendSlice(alloc, try std.fmt.allocPrint(
+        alloc,
+        "{{\"cert_hole_steps\":{d},\"cert_kernel_checked\":{s},\"cert_present\":{s},\"cert_rules_checked\":{s},\"cert_shape_checked\":{s},\"cvc5_unsat\":{s},\"kernel_coq\":{s},\"kernel_lean\":{s},\"refuted\":{s},\"z3_unsat\":{s}}}",
+        .{
+            e.cert_hole_steps,
+            boolText(e.cert_kernel_checked),
+            boolText(e.cert_present),
+            boolText(e.cert_rules_checked),
+            boolText(e.cert_shape_checked),
+            boolText(e.cvc5_unsat),
+            boolText(e.kernel_coq),
+            boolText(e.kernel_lean),
+            boolText(e.refuted),
+            boolText(e.z3_unsat),
+        },
+    ));
+}
+
 fn renderHuman(
     alloc: std.mem.Allocator,
     mods: []const ast.ModuleAst,
     checks: []const smt.ObligationCheck,
+    records: []const evidence.Evidence,
     nifs: []const layer_c.NifAnalysisResult,
     mut: mutation.MutationReport,
     diags: []const errors.Diagnostic,
-    trust_level: u8,
+    trust_level: ?u8,
     warrant_path: ?[]const u8,
-    receipt_path: ?[]const u8,
     exit_code: errors.ExitCode,
 ) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
@@ -356,19 +447,30 @@ fn renderHuman(
         ));
     }
     if (checks.len > 0) {
-        try out.appendSlice(alloc, "\nDischarged Obligations (Z3 + CVC5 + Native Alethe Proof Kernel):\n");
-        for (checks) |c| {
+        try out.appendSlice(alloc, "\nObligations (trust level from the checks that ran; certificate = structural Alethe check):\n");
+        for (checks, records) |c, r| {
+            const tag = if (evidence.level(r)) |l|
+                try std.fmt.allocPrint(alloc, "L{d}", .{l})
+            else
+                "--";
+            const cert: []const u8 = if (!r.cert_present)
+                "absent"
+            else if (r.cert_shape_checked)
+                "shape-ok"
+            else
+                "shape-failed";
             try out.appendSlice(alloc, try std.fmt.allocPrint(
                 alloc,
-                "  [{s}] {s}  z3={s}  cvc5={s}  alethe={s} ({d} steps, {d} res)\n",
+                "  [{s}] {s}  z3={s}  cvc5={s}  certificate={s} ({d} steps, {d} res, {d} hole)\n",
                 .{
-                    if (c.z3_status == .unsat and c.alethe.valid_qed) "QED" else "FAIL",
+                    tag,
                     c.id,
                     @tagName(c.z3_status),
                     @tagName(c.cvc5_status),
-                    if (c.alethe.valid_qed) "QED" else "FAIL",
+                    cert,
                     c.alethe.steps,
                     c.alethe.resolutions,
+                    c.alethe.rewrite_holes,
                 },
             ));
         }
@@ -416,11 +518,41 @@ fn renderHuman(
         }
     }
     try out.appendSlice(alloc, "------------------------------------------------------------\n");
-    if (diags.len == 0) {
+    if (trust_level) |lvl| {
+        var n_z3: usize = 0;
+        var n_cvc5: usize = 0;
+        var n_shape: usize = 0;
+        var n_rules: usize = 0;
+        var n_coq: usize = 0;
+        var n_lean: usize = 0;
+        var holes: usize = 0;
+        for (records) |r| {
+            if (r.z3_unsat) n_z3 += 1;
+            if (r.cvc5_unsat) n_cvc5 += 1;
+            if (r.cert_shape_checked) n_shape += 1;
+            if (r.cert_rules_checked) n_rules += 1;
+            if (r.kernel_coq) n_coq += 1;
+            if (r.kernel_lean) n_lean += 1;
+            holes += r.cert_hole_steps;
+        }
+        const n = records.len;
+        const score = if (mutationVacuous(mut))
+            "n/a"
+        else
+            try std.fmt.allocPrint(alloc, "{d:.2}%", .{mut.score_pct});
         try out.appendSlice(alloc, try std.fmt.allocPrint(
             alloc,
-            "VERIFIED  TrustLevel={d}  Obligations={d}  MutationScore={d:.2}%  Exit=0\n  Warrant: {s}\n  Receipt: {s}\n",
-            .{ trust_level, checks.len, mut.score_pct, warrant_path orelse "-", receipt_path orelse "-" },
+            "{s}  TrustLevel={d}  Obligations={d}  MutationScore={s}  Exit=0\n" ++
+                "  Evidence: z3 unsat {d}/{d}, cvc5 unsat {d}/{d}, certificate shape-ok {d}/{d} ({d} hole steps), rules checked {d}/{d}, Coq {d}/{d}, Lean {d}/{d}\n" ++
+                "  Warrant: {s} (status {s})\n" ++
+                "  Receipt: none (a receipt needs the batch Coq and Lean 4 kernel checks)\n",
+            .{
+                evidence.headline(lvl), lvl,                     checks.len,                  score,
+                n_z3,                   n,                       n_cvc5,                      n,
+                n_shape,                n,                       holes,                       n_rules,
+                n,                      n_coq,                   n,                           n_lean,
+                n,                      warrant_path orelse "-", evidence.warrantStatus(lvl),
+            },
         ));
     } else {
         try out.appendSlice(alloc, try std.fmt.allocPrint(
@@ -439,7 +571,7 @@ fn renderJson(
     nifs: []const layer_c.NifAnalysisResult,
     mut: mutation.MutationReport,
     diags: []const errors.Diagnostic,
-    trust_level: u8,
+    trust_level: ?u8,
     qir_sha: *const [64]u8,
     warrant_path: ?[]const u8,
     receipt_path: ?[]const u8,
@@ -448,13 +580,25 @@ fn renderJson(
     _ = nifs;
     var raw: std.ArrayList(u8) = .empty;
     try raw.appendSlice(alloc, "{\"schema\":\"quintessence.report/v1\",\"status\":");
-    try jcs.writeString(alloc, &raw, if (diags.len == 0) "verified" else "failed");
+    try jcs.writeString(alloc, &raw, evidence.reportStatus(trust_level));
     try raw.appendSlice(alloc, ",\"qir_sha256\":");
     try jcs.writeString(alloc, &raw, qir_sha);
+    try raw.appendSlice(alloc, try std.fmt.allocPrint(alloc, ",\"exit_code\":{d},\"trust_level\":", .{@backingInt(exit_code)}));
+    if (trust_level) |lvl| {
+        try raw.appendSlice(alloc, try std.fmt.allocPrint(alloc, "{d}", .{lvl}));
+    } else {
+        try raw.appendSlice(alloc, "null");
+    }
     try raw.appendSlice(alloc, try std.fmt.allocPrint(
         alloc,
-        ",\"exit_code\":{d},\"trust_level\":{d},\"modules_checked\":{d},\"obligations_proved\":{d},\"mutation\":{{\"caught\":{d},\"excluded\":{d},\"score\":{d:.2},\"survived\":{d},\"total\":{d}}},\"warrant_path\":",
-        .{ @backingInt(exit_code), trust_level, mods.len, checks.len, mut.caught, mut.excluded, mut.score_pct, mut.survived, mut.total },
+        ",\"modules_checked\":{d},\"obligations_proved\":{d},\"mutation\":{{\"caught\":{d},\"excluded\":{d},\"score\":",
+        .{ mods.len, checks.len, mut.caught, mut.excluded },
+    ));
+    try writeMutationScore(alloc, &raw, mut);
+    try raw.appendSlice(alloc, try std.fmt.allocPrint(
+        alloc,
+        ",\"survived\":{d},\"total\":{d}}},\"warrant_path\":",
+        .{ mut.survived, mut.total },
     ));
     if (warrant_path) |wp| try jcs.writeString(alloc, &raw, wp) else try raw.appendSlice(alloc, "null");
     try raw.appendSlice(alloc, ",\"receipt_path\":");

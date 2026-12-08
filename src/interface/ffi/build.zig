@@ -68,6 +68,16 @@ pub fn build(b: *std.Build) void {
     });
     test_step.dependOn(&b.addRunArtifact(jcs_tests).step);
 
+    // Evidence records and the trust level (hole H11): exhaustive monotonicity tests.
+    const evidence_tests = b.addTest(.{
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("../../core/evidence.zig"),
+            .target = target,
+            .optimize = optimize,
+        }),
+    });
+    test_step.dependOn(&b.addRunArtifact(evidence_tests).step);
+
     const ffi_tests = b.addTest(.{ .root_module = ffi_mod });
     test_step.dependOn(&b.addRunArtifact(ffi_tests).step);
 
