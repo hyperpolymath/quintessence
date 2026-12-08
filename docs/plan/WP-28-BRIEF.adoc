@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+// Copyright (c) 2026 Jonathan D.A. Jewell <j.d.a.jewell@open.ac.uk>
+= WP-28 brief: the call rule of Layer A and its composition theorem
+:toc:
+:toclevels: 2
+
+This brief is for the proof session that scopes WP-28. It says what the work
+is, what exists, what is to be proved, and what must be decided first. Until
+the owner confirms a scope, WP-28 has the status `open` and no size
+(link:ULTRAPLAN.adoc#rulings[the plan, rulings]).
+
+== The rulings this brief serves
+
+All are owner rulings of 2026-12-07, made by selector.
+
+* WP-28 is a new work package in stage Q6: a composition theorem for calls
+  between Layer A functions. In v1.0 it takes the place of WP-24 and WP-25,
+  which move after v1.0 with Layer B.
+* A separate proof session scopes WP-28 from this brief, starting from an Agda
+  skeleton.
+* Hole H6 is fixed in two steps: fail closed, then the call rule. Step 1 is
+  hyperpolymath/quintessence#14. Step 2 is the call rule of WP-28: the
+  callee's `@pre` is checked, its `@post` is assumed, and the measure
+  decreases. The ruling says that step 2 also closes hole H13.
+* The fact ledger is built with the call rule. Every fact in an obligation is
+  made by one constructor that needs a provenance: the `@pre` of the function
+  under check, the `@post` of a callee at a call site, or a named domain
+  lemma. The warrant lists the facts of each obligation, as Coq's
+  `Print Assumptions` does. A domain lemma shows as ASSUMED until it is
+  proved.
+
+== What Layer A does with calls today
+
+Measured on hyperpolymath/quintessence#14 at `b78c0d3`, with Zig 0.17.1, Z3
+4.13.0 and cvc5 1.3.4.
+
+* A call to another function of the module is refused with `Q-207`, for
+  example "the call `pos/1`" (falsifiers `h6_call_pre_not_established` and
+  `h6_call_tini_leak`).
+* A call of a function to itself gets two obligations, each under the path
+  guard of the call:
+** `VC-CALLPRE`: the caller's `@pre`, with the call's arguments in place of
+   the parameters;
+** `VC-TERM`: the `@measure` is at least 0 at the caller and smaller at the
+   call.
+* `VC-POST` knows nothing about the result of a recursive call: the SMT
+  symbol is uninterpreted. So a correct recursive function can be refuted.
+  `Verisim.Spec.depth/1` gets `Q-501` with `z3=sat` (hole H13).
+* `if` and the one `case` shape add their condition to the path guard of each
+  branch. The operands of `and` and `or` get the guard of the whole
+  expression, without the left operand. That guard holds in more cases than
+  the ones where Elixir evaluates the call, so it can cause a false
+  refutation, but not a false proof.
+* A zero divisor in `div` or `rem` is an unspecified value in the encoding,
+  and Elixir raises `ArithmeticError`. So a proved `@post` holds for every run
+  that returns a value, and a run may still raise.
+
+== The call rule
+
+At a call `g(a1, ..., ak)` in the body of `f`, under the path guard `γ`:
+
+. Check the callee's precondition: `@pre_f ∧ γ ⇒ @pre_g[a/x]`.
+. If `g` is `f`, check that the measure decreases:
+  `@pre_f ∧ γ ⇒ 0 ≤ m(x) ∧ m(a) < m(x)`. If `g` is not `f`, `g` must have a
+  lower rank than `f` in the call graph, so a call inside a cycle of
+  different functions is refused (question 1 below).
+. Assume the callee's postcondition for the value `r` of the call, under the
+  same guard: `γ ⇒ @post_g[a/x, r/result]`. The fact's provenance is
+  `callee-post g i`, where `i` is the call site.
+
+The guard on the assumed fact is needed. Without it, a callee's `@post` that
+cannot hold off the call's path makes `VC-POST` vacuous there. Example: `g`
+has `@pre x >= 2`, `@post result > 0 and result < x`, and the body `x - 1`.
+Its caller `f(x)` returns `g(x)` when `x >= 2` and 0 otherwise, and it claims
+`@post result > 0`, which is false at `x = 0`. With an unguarded fact, the
+facts contradict each other for every `x <= 1`, so `VC-POST` holds there, and
+the false claim is proved. Measured on 2026-12-08 with SMT scripts written by
+hand in the shape of the engine's, using Z3 4.13.0 and cvc5 1.3.4. With the
+unguarded fact, both answer `unsat`, which proves the false claim. With the
+guarded fact, both answer `sat`, with the counterexample `x = 0` from Z3 and
+`x = 1` from cvc5. The `VC-POST` of `g` and the `VC-CALLPRE` of the call are
+`unsat`.
+
+The three steps must use the same guard, and that guard must hold whenever
+Elixir evaluates the call. A guard that holds in more cases can then only
+cause a refutation.
+
+== The theorem and the skeleton
+
+The skeleton is
+link:../../verification/proofs/agda/Quintessence/LayerA/CallRule.agda[`verification/proofs/agda/Quintessence/LayerA/CallRule.agda`].
+It is in the Agda manifest, and `just proof-check-agda` checks it with
+`agda --safe`. It has no postulate and no hole. It defines, or states as a
+type:
+
+* a small language: variables, literals, primitives, `if′`, `let′` and calls,
+  over an abstract type of values and an abstract set of primitives;
+* a concrete big-step semantics: a run that does not terminate has no
+  derivation, and a run ends in a value or in `raise`;
+* a spec semantics, which does not run a call. It makes the three checks of
+  the call rule and then replaces the call by the callee's contract. A failed
+  check ends the run in `err`;
+* `SpecValid f`: under `@pre`, no spec run of the body of `f` ends in `err`,
+  and each value it returns satisfies `@post`;
+* `Composition`, the theorem of WP-28: if `SpecValid f` holds for every `f`,
+  then each call with its `@pre` true has a concrete run, and if that run
+  returns a value, the value satisfies `@post`;
+* `Simulation`, the step lemma, with its induction hypothesis `IH`;
+* the `Provenance` type of the fact ledger.
+
+It proves one lemma, `no-err`: a concrete run never ends in `err`.
+
+The intended proof of `Composition` is a well-founded induction on the pair
+(rank of the caller, `μ`), where `μ` is 0 for a negative measure and
+`suc |m|` otherwise. A call that passes the measure check lowers `μ`, even
+when the measure at the call is negative. `Simulation` goes by induction on
+the expression. At a call, it uses the decidability of `@pre`, of equality of
+names and of the two orders, to turn "no spec run ends in `err`" into the
+premises that the hypothesis needs.
+
+Checked on 2026-12-08 with Agda 2.6.3 and the standard library 1.7.3 (Ubuntu
+packages `agda-bin` and `agda-stdlib`). In a fresh environment, note two
+things. Agda needs a UTF-8 locale (`LC_ALL=C.UTF-8`). The Ubuntu standard
+library has no `.agda-lib` file, so register one in `~/.agda/libraries` and
+`~/.agda/defaults`. The library prints warnings about Cubical Agda from its
+own modules. None comes from the skeleton.
+
+== Obligations
+
+The status words are the closed vocabulary of the estate proof policy
+(`hyperpolymath/standards`, `3-practice/PROOF-POLICY.adoc`, §5).
+
+[cols="1,4,1,3",options="header"]
+|===
+| ID | Obligation | Status | Notes
+
+| T1
+| `Composition`, in Agda.
+| open
+| The core of WP-28.
+
+| T2
+| `Simulation`, in Agda.
+| open
+| The step lemma of T1.
+
+| T3
+| The Rocq and Lean legs of T1 (F11).
+| open
+| After T1. Agda is the source.
+
+| B1
+| The VC bridge: unsat `VC-CALLPRE`, `VC-TERM` and `VC-POST` scripts give
+  `SpecValid`. It covers the integer encoding (unbounded integers, truncating
+  `div` and `rem`), the guards, the `case` shape and each domain lemma.
+| argued
+| A domain lemma is a hypothesis about the primitives. The Kernighan fact for
+  unbounded integers is ASSUMED. The bit-vector lemma is checked at 32 bits
+  only. Depends on WP-07.
+
+| B2
+| Parser adequacy: for the code that Layer A accepts, the parser's tree is
+  the tree that Elixir reads.
+| tested-only
+| The 54 falsifier and control files, and the ledger of inexact reads. The
+  front end is not decided (question 5).
+
+| E1
+| The engine: the call rule and the fact ledger in `src/core/layer_a.zig`.
+| open
+| Stage Q2. Removes the false `Q-501` on `depth`.
+|===
+
+== Questions to settle before sizing
+
+Each goes to the owner by selector, with a recommendation.
+
+. Mutual recursion: refuse it in v1.0 by the rank rule, as the skeleton does,
+  or allow it with one measure for each cycle.
+. Exceptions: keep "total correctness up to BEAM exceptions", as the skeleton
+  states and the engine does, or add obligations that exclude a raise, such
+  as a divisor that is not zero.
+. Non-interference across calls (WP-10): inline each callee that does not
+  recurse, or give each function a relational contract that says which
+  parameters may reach its result.
+. The VC bridge (B1): keep it `argued` for v1.0 and back it with tests, or
+  mechanize it for a core of the encoding.
+. The front end (B2): harden the hand-written parser, or read Elixir with
+  Elixir (`Code.string_to_quoted`, or the expanded tree in the BEAM
+  `debug_info`). A tree from Elixir would come through a wire format, and
+  the estate puts wire formats in Idris2. The owner has not ruled on this.
+. H13 has two parts. The call rule closes the part about calls. The other
+  part is that Layer A reports a solver error or `unknown` as a refutation
+  (`Q-501`, or `Q-206` in the non-interference check). Stage Q0 lists it.
+  Confirm that WP-28 does not include it.
+
+== Experiments before the build
+
+* The call rule behind a flag, run on the 54 falsifier and control files and
+  on the worked example. Expected: `depth` passes, and every falsifier still
+  fails.
+* The guard example above as a falsifier. A build without the guard must
+  accept it, and the real rule must refuse it. The suite then pins the guard.
+* A differential test against the BEAM: run each verified function on random
+  inputs that satisfy `@pre` (for example with StreamData), and check
+  `@post`. That is `tested-only` evidence for B1 and B2.
+
+== Dependencies and scope
+
+WP-28 depends on WP-07 (the projection and VC splitting) for B1, and on WP-10
+(non-interference) for question 3. It does not cover Layer B (WP-24, WP-25),
+the Alethe checker (H1) or the kernel checks of stage Q5.

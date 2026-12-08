@@ -147,7 +147,7 @@ QF_UFLIA / QF_BV   K-CUT + k=12 BMC    Idris2 ABI / Zig C1-C12 / MaxPlus
   certificates, vacuity V1--V5, and 6-kind mutation scoring.
 
 | link:docs/status/QUINTESSENCE-ROADMAP.adoc[Roadmap]
-| Phased roadmap (Phases 0--6), WP-01..WP-27 work breakdown, gates, and metrics.
+| Phased roadmap (Phases 0--6), WP-01..WP-28 work breakdown, gates, and metrics.
 
 | `src/core/`, `src/interface/`
 | Native Zig 0.17 verifier engine (`quintessence` CLI + `libquintessence.so`)

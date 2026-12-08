@@ -361,10 +361,11 @@ architecture is real and to price the rest.
 | WP-21 | Apalache model + CI | WP-19 | 6
 | WP-22 | Runtime monitor + trace replay | WP-18 | 4
 | WP-23 | Worked example + docs | WP-13, WP-17, WP-21 | 4
-| WP-24 | Reply-chain co-development | WP-19 | 12
-| WP-25 | Composition theorem (Agda) | WP-19, WP-24 | 10
+| WP-24 | Reply-chain co-development (after v1.0, with Layer B; owner ruling 2026-12-07) | WP-19 | 12
+| WP-25 | Composition theorem (Agda) (after v1.0, with Layer B; owner ruling 2026-12-07) | WP-19, WP-24 | 10
 | WP-26 | `why3-dk` proof | WP-09 | 12
 | WP-27 | Batch Coq/Lean + signed receipts | WP-11 | 6
+| WP-28 | Layer A call rule and its composition theorem (Agda; owner ruling 2026-12-07; to be scoped from `docs/plan/WP-28-BRIEF.adoc`) | WP-07, WP-10 | to be scoped
 |===
 
 The estimates sum to about 160 person-weeks. At 3.5 FTE that is roughly 46
