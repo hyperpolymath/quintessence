@@ -4,10 +4,11 @@
 #
 # End-to-End Formal Verification & Falsifier Regression Suite for `quintessence`.
 #
-# Executes the compiled native `quintessence` binary across 21 live positive,
+# Executes the compiled native `quintessence` binary across live positive,
 # firewall, K-CUT falsifier, TINI information-flow, MaxPlus slice-budget, binary
-# tamper, vacuity, ECHIDNA mutation, and trust-level (H11) test cases, asserting
-# BOTH the exact error code (`Q-xxx`) AND the exact OS exit status (`0..5`).
+# tamper, vacuity, ECHIDNA mutation, and trust-level (H11) test cases, and the
+# falsifier files in `tests/quintessence/falsifiers/`, asserting BOTH the exact
+# error code (`Q-xxx`) AND the exact OS exit status (`0..5`).
 
 set -euo pipefail
 
@@ -25,6 +26,36 @@ trap 'rm -rf "$WORK"' EXIT
 
 PASS=0
 FAIL=0
+
+# Like assert_case, and the output must contain every line of `want_tokens`
+# (one token per line).
+assert_case_all() {
+    local label="$1"
+    local want_exit="$2"
+    local want_tokens="$3"
+    shift 3
+
+    set +e
+    local out
+    out="$("$BIN" "$@" 2>&1)"
+    local got_exit=$?
+    set -e
+
+    local missing="" tok
+    while IFS= read -r tok; do
+        [ -n "$tok" ] || continue
+        grep -qF -- "$tok" <<<"$out" || missing="$missing '$tok'"
+    done <<<"$want_tokens"
+
+    if [ "$got_exit" -eq "$want_exit" ] && [ -z "$missing" ]; then
+        echo "  PASS  $label  (exit=$got_exit)"
+        PASS=$((PASS + 1))
+    else
+        echo "  FAIL  $label  (wanted exit=$want_exit, got exit=$got_exit; missing:${missing:- none})" >&2
+        echo "$out" | sed 's/^/        /' >&2
+        FAIL=$((FAIL + 1))
+    fi
+}
 
 assert_case() {
     local label="$1"
@@ -73,16 +104,26 @@ assert_case_without() {
     fi
 }
 
-echo "=== Quintessence 21-Case Live Formal Verification Suite ==="
+echo "=== Quintessence Live Formal Verification Suite ==="
 
 # 1. Toolchain doctor check
 assert_case "01. Toolchain doctor ready" 0 "Status: READY" \
     doctor
 
-# 2. Full 3-layer positive run on the Verisim example (Z3 + CVC5 + structural Alethe check + dlopen + Mutation).
-#    The trust level comes from the checks that ran (H11): Z3 and cvc5 answer `unsat`,
-#    and no check of the certificates' rule applications runs, so the level is 2.
-assert_case "02. Full 3-layer Verisim vertical slice (12 obligations at level 2 + 100% mutation)" 0 "ADVISORY  TrustLevel=2  Obligations=12  MutationScore=100.00%  Exit=0" \
+# 2. The Verisim example through all three layers (Z3 + CVC5 + structural
+#    Alethe check + dlopen). Since hole H6 its Layer A part fails, honestly:
+#    `drift_of` is refused, because this version has no exact encoding of
+#    `Enum.reduce/3`, and `depth` gets a false Q-501, because the @post of a
+#    recursive call is not assumed yet (hole H13; the call rule of WP-28).
+#    `popcount` verifies with its @pre. On some hosts the run also reports
+#    Q-303 (hole H3); the exit is 1 either way, and a failed run has no level.
+assert_case_all "02. Verisim example fails honestly (Q-207 drift_of, false Q-501 depth, exit 1)" 1 "\`Verisim.Spec.drift_of/2\` is refused, not approximated: this version has no exact encoding of the call \`Enum.reduce/3\`
+Contract \`@post\` refuted on \`Verisim.Spec.depth/1\`
+Verisim.Spec_popcount_bv_kernighan_lemma  z3=unsat  cvc5=unsat
+Verisim.Spec_popcount_vc_callpre_0  z3=unsat  cvc5=unsat
+Verisim.Spec_popcount_vc_term_0  z3=unsat  cvc5=unsat
+Verisim.Spec_depth_vc_term_0  z3=unsat  cvc5=unsat
+Verisim.Entity_genserver_state_invariant  z3=unsat  cvc5=unsat" \
     verify examples/quintessence --out-dir "$WORK/ok_out"
 
 # 3. G0a Firewall: dynamic Code.eval_string/1 -> Q-101, exit 1
@@ -240,9 +281,23 @@ EX
 assert_case "14. ECHIDNA mutation engine catches weak @post (Q-603, exit 5)" 5 "[Q-603]" \
     verify "$WORK/weak_spec.ex" --out-dir "$WORK/o14"
 
-# 15. Honest Trust-Level 5 batch kernel check when coqc/lean absent -> Q-504, exit 4
+# A Layer A module that verifies with the real solvers. Cases 15 and 18 to 20
+# run on it, so that only the level gate, or the forged or mute `cvc5`, can fail
+# them. The worked example does not verify (holes H3, H6 and H13), so it cannot
+# test them.
+cat > "$WORK/verifies_a.ex" <<'EX'
+defmodule VerifiesA do
+  use Quintessence.Face, layer: :a
+  @pre spec(x >= 0)
+  @post spec(result > x)
+  def inc(x), do: x + 1
+end
+EX
+
+# 15. Honest Trust-Level 5 batch kernel check when coqc/lean absent -> Q-504, exit 4.
+#     The input verifies, so the run stops only at the level gate.
 assert_case "15. Honest Level-5 batch kernel gate without Coq/Lean (Q-504, exit 4)" 4 "[Q-504]" \
-    verify examples/quintessence --no-mutation --require-level-5 --out-dir "$WORK/o15"
+    verify "$WORK/verifies_a.ex" --no-mutation --require-level-5 --out-dir "$WORK/o15"
 
 # 16. Falsifier: `coqc` and `lean` on PATH must not raise the trust level.
 #     No kernel check of the emitted `.v` and `.lean` files exists yet.
@@ -270,7 +325,7 @@ printf 'unsat\n(step t1 (cl) :rule hole)\n'
 SH
 chmod +x "$WORK/forgedbin/cvc5"
 PATH="$WORK/forgedbin:$PATH" assert_case_without "18. A forged hole certificate does not raise the level (ADVISORY, level 2)" 0 "ADVISORY  TrustLevel=2" "VERIFIED" \
-    verify examples/quintessence --layer a --no-mutation --out-dir "$WORK/o18"
+    verify "$WORK/verifies_a.ex" --layer a --no-mutation --out-dir "$WORK/o18"
 
 # 19. Falsifier (H11): removing a check never raises the level. This `cvc5`
 #     gives no answer, so the cvc5 check and the certificate are gone. Layer A
@@ -283,7 +338,7 @@ echo "unknown"
 SH
 chmod +x "$WORK/mutebin/cvc5"
 PATH="$WORK/mutebin:$PATH" assert_case_without "19. Removing the cvc5 check does not raise the level (Q-503, exit 4)" 4 "[Q-503]" "TrustLevel=" \
-    verify examples/quintessence --layer a --no-mutation --out-dir "$WORK/o19"
+    verify "$WORK/verifies_a.ex" --layer a --no-mutation --out-dir "$WORK/o19"
 
 # 20. Falsifier (H11): a failed run leaves no warrant or receipt from an earlier
 #     run. A run with the forged `cvc5` of case 18 writes a warrant to `o20`, and
@@ -292,11 +347,11 @@ PATH="$WORK/mutebin:$PATH" assert_case_without "19. Removing the cvc5 check does
 #     The old code left the earlier warrant in place, with the same QIR hash.
 label20="20. A failed run leaves no warrant or receipt from an earlier run (exit 4)"
 set +e
-PATH="$WORK/forgedbin:$PATH" "$BIN" verify examples/quintessence --layer a --no-mutation --out-dir "$WORK/o20" >/dev/null 2>&1
+PATH="$WORK/forgedbin:$PATH" "$BIN" verify "$WORK/verifies_a.ex" --layer a --no-mutation --out-dir "$WORK/o20" >/dev/null 2>&1
 pre20=$?
 [ -f "$WORK/o20/warrant.json" ] && echo '{"schema":"quintessence.receipt/v1"}' > "$WORK/o20/receipt.json"
 had20=$([ -f "$WORK/o20/warrant.json" ] && [ -f "$WORK/o20/receipt.json" ] && echo yes || echo no)
-out20="$(PATH="$WORK/mutebin:$PATH" "$BIN" verify examples/quintessence --layer a --no-mutation --out-dir "$WORK/o20" 2>&1)"
+out20="$(PATH="$WORK/mutebin:$PATH" "$BIN" verify "$WORK/verifies_a.ex" --layer a --no-mutation --out-dir "$WORK/o20" 2>&1)"
 exit20=$?
 set -e
 if [ "$pre20" -eq 0 ] && [ "$had20" = yes ] && [ "$exit20" -eq 4 ] \
@@ -334,6 +389,26 @@ end
 EX
 PATH="$WORK/refutebin:$PATH" assert_case_without "21. Solvers that disagree leave the run with no level (Q-503, exit 4)" 4 'Solvers disagree on `SafeTini_tag_vc_tini`' "TrustLevel=" \
     verify "$WORK/safe_tini.ex" --no-mutation --out-dir "$WORK/o21"
+
+# Falsifier files (hole H6 and later; docs/plan/ULTRAPLAN.adoc). The header of
+# each file in tests/quintessence/falsifiers names the exit status it must give
+# (`# expect-exit:`) and the text its output must contain (`# expect:`, one per
+# line). The `h6_*` files gave a false proof, or the right answer for a wrong
+# reason, before H6. The `ok_*` files are correct functions that must still
+# verify. The runs use --no-mutation, so the verdict is Layer A's own: the
+# mutation gate must not be what fails a false proof.
+for fx in "$ROOT"/tests/quintessence/falsifiers/*.ex; do
+    name="$(basename "$fx" .ex)"
+    want_exit="$(sed -n 's/^# expect-exit: //p' "$fx")"
+    want_tokens="$(sed -n 's/^# expect: //p' "$fx")"
+    if [ -z "$want_exit" ] || [ -z "$want_tokens" ]; then
+        echo "  FAIL  F. $name  (no '# expect-exit:' or '# expect:' line)" >&2
+        FAIL=$((FAIL + 1))
+        continue
+    fi
+    assert_case_all "F. $name" "$want_exit" "$want_tokens" \
+        verify "$fx" --no-mutation --out-dir "$WORK/fx-$name"
+done
 
 echo "------------------------------------------------------------"
 echo "Suite summary: $PASS passed, $FAIL failed"
