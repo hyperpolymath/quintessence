@@ -242,14 +242,14 @@ repo-init archetype="":
     if [ -d "build/container" ]; then
         echo ""
         echo "── Container configuration (optional) ─────────"
-        ask "Service name [${SERVICE_NAME:-${REPO,,}}]: " _SERVICE_NAME
-        SERVICE_NAME="${_SERVICE_NAME:-${SERVICE_NAME:-${REPO,,}}}"
+        ask "Service name [${SERVICE_NAME:-$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')}]: " _SERVICE_NAME
+        SERVICE_NAME="${_SERVICE_NAME:-${SERVICE_NAME:-$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')}}"
         ask "Primary port [${PORT:-8080}]: " _PORT
         PORT="${_PORT:-${PORT:-8080}}"
         ask "Container registry [${REGISTRY:-ghcr.io/${OWNER}}]: " _REGISTRY
         REGISTRY="${_REGISTRY:-${REGISTRY:-ghcr.io/${OWNER}}}"
     else
-        SERVICE_NAME="${SERVICE_NAME:-${REPO,,}}"
+        SERVICE_NAME="${SERVICE_NAME:-$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')}"
         PORT="${PORT:-8080}"
         REGISTRY="${REGISTRY:-ghcr.io/${OWNER}}"
     fi
