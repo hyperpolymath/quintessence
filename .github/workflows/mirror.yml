@@ -13,6 +13,9 @@ permissions:
   contents: read
 jobs:
   mirror:
+    # Switched off on purpose: this job pushes the code to other hosting sites.
+    # To turn it on, remove the next line.
+    if: false
     uses: metadatastician/standards/.github/workflows/mirror-reusable.yml@b3ce78e1a8cb24b33fde5c9da6a7c09486efda78
     # Explicit secrets map — no `secrets: inherit` (Hypatia WH008, alert #131).
     # All seven are the callee's complete optional contract (standards
